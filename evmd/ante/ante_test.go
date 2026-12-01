@@ -14,6 +14,9 @@ import (
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/cosmos/cosmos-sdk/client"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256r1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
@@ -75,6 +78,18 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 		suite.app.EvmKeeper.SetBalance(suite.ctx, addr, *uint256.NewInt(10000000000), evmtypes.DefaultEVMDenom)
 
 		suite.app.FeeMarketKeeper.SetBaseFee(suite.ctx, big.NewInt(100))
+	}
+
+	// Builds an eth tx that passes DeliverTx, then lets the case change one cosmos wrapper field.
+	wrappedEthTx := func(malleate func(client.TxBuilder)) sdk.Tx {
+		nonce, err := suite.app.AccountKeeper.GetSequence(suite.ctx, acc.GetAddress())
+		suite.Require().NoError(err)
+		signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(150), nil, nil, nil, nil)
+		signedTx.From = addr.Bytes()
+
+		txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
+		malleate(txBuilder)
+		return txBuilder.GetTx()
 	}
 
 	testCases := []struct {
@@ -269,11 +284,16 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 		// Based on EVMBackend.SendTransaction, for cosmos tx, forcing null for some fields except ExtensionOptions, Fee, MsgEthereumTx
 		// should be part of consensus
 		{
+			"success - DeliverTx (eth tx with empty wrapper fields)",
+			func() sdk.Tx { return wrappedEthTx(func(client.TxBuilder) {}) },
+			false, false, true,
+		},
+		{
 			"fail - DeliverTx (cosmos tx signed)",
 			func() sdk.Tx {
 				nonce, err := suite.app.AccountKeeper.GetSequence(suite.ctx, acc.GetAddress())
 				suite.Require().NoError(err)
-				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(1), nil, nil, nil, nil)
+				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(150), nil, nil, nil, nil)
 				signedTx.From = addr.Bytes()
 
 				tx := suite.CreateTestTx(signedTx, privKey, 1, true)
@@ -283,64 +303,59 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 		{
 			"fail - DeliverTx (cosmos tx with memo)",
 			func() sdk.Tx {
-				nonce, err := suite.app.AccountKeeper.GetSequence(suite.ctx, acc.GetAddress())
-				suite.Require().NoError(err)
-				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(1), nil, nil, nil, nil)
-				signedTx.From = addr.Bytes()
-
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-				txBuilder.SetMemo("memo for cosmos tx not allowed")
-				return txBuilder.GetTx()
+				return wrappedEthTx(func(b client.TxBuilder) { b.SetMemo("memo for cosmos tx not allowed") })
 			}, false, false, false,
 		},
 		{
 			"fail - DeliverTx (cosmos tx with timeoutheight)",
+			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetTimeoutHeight(10) }) },
+			false, false, false,
+		},
+		{
+			"fail - DeliverTx (cosmos tx with unordered)",
+			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetUnordered(true) }) },
+			false, false, false,
+		},
+		{
+			"fail - DeliverTx (cosmos tx with timeout timestamp)",
 			func() sdk.Tx {
-				nonce, err := suite.app.AccountKeeper.GetSequence(suite.ctx, acc.GetAddress())
-				suite.Require().NoError(err)
-				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(1), nil, nil, nil, nil)
-				signedTx.From = addr.Bytes()
-
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-				txBuilder.SetTimeoutHeight(10)
-				return txBuilder.GetTx()
+				return wrappedEthTx(func(b client.TxBuilder) { b.SetTimeoutTimestamp(suite.ctx.BlockTime().Add(time.Hour)) })
 			}, false, false, false,
+		},
+		{
+			"fail - DeliverTx (cosmos tx with non-critical extension option)",
+			func() sdk.Tx {
+				return wrappedEthTx(func(b client.TxBuilder) {
+					option, err := codectypes.NewAnyWithValue(&evmtypes.ExtensionOptionsEthereumTx{})
+					suite.Require().NoError(err)
+					builder, ok := b.(authtx.ExtensionOptionsTxBuilder)
+					suite.Require().True(ok)
+					builder.SetNonCriticalExtensionOptions(option)
+				})
+			}, false, false, false,
+		},
+		{
+			"fail - DeliverTx (cosmos tx with fee payer)",
+			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetFeePayer(acc.GetAddress()) }) },
+			false, false, false,
+		},
+		{
+			"fail - DeliverTx (cosmos tx with fee granter)",
+			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetFeeGranter(acc.GetAddress()) }) },
+			false, false, false,
 		},
 		{
 			"fail - DeliverTx (invalid fee amount)",
 			func() sdk.Tx {
-				nonce, err := suite.app.AccountKeeper.GetSequence(suite.ctx, acc.GetAddress())
-				suite.Require().NoError(err)
-				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(1), nil, nil, nil, nil)
-				signedTx.From = addr.Bytes()
-
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-
-				txData := signedTx.AsTransaction()
-				suite.Require().NotNil(txData)
-
-				expFee := signedTx.GetFee()
-				invalidFee := new(big.Int).Add(expFee, big.NewInt(1))
-				invalidFeeAmount := sdk.Coins{sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.NewIntFromBigInt(invalidFee))}
-				txBuilder.SetFeeAmount(invalidFeeAmount)
-				return txBuilder.GetTx()
+				return wrappedEthTx(func(b client.TxBuilder) {
+					b.SetFeeAmount(b.GetTx().GetFee().Add(sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.OneInt())))
+				})
 			}, false, false, false,
 		},
 		{
 			"fail - DeliverTx (invalid fee gaslimit)",
-			func() sdk.Tx {
-				nonce, err := suite.app.AccountKeeper.GetSequence(suite.ctx, acc.GetAddress())
-				suite.Require().NoError(err)
-				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(1), nil, nil, nil, nil)
-				signedTx.From = addr.Bytes()
-
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-
-				expGasLimit := signedTx.GetGas()
-				invalidGasLimit := expGasLimit + 1
-				txBuilder.SetGasLimit(invalidGasLimit)
-				return txBuilder.GetTx()
-			}, false, false, false,
+			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetGasLimit(b.GetTx().GetGas() + 1) }) },
+			false, false, false,
 		},
 		{
 			"success - DeliverTx EIP712 signed Cosmos Tx with MsgSend",

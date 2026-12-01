@@ -2,7 +2,9 @@ package ante_test
 
 import (
 	"math/big"
+	"time"
 
+	"github.com/cosmos/cosmos-sdk/client"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
@@ -53,8 +55,18 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 	unprotectedTx.From = addr.Bytes()
 	err = unprotectedTx.Sign(ethtypes.HomesteadSigner{}, tests.NewSigner(privKey))
 	suite.Require().NoError(err)
-	tmTx, err := unprotectedTx.BuildTx(suite.clientCtx.TxConfig.NewTxBuilder(), evmtypes.DefaultEVMDenom)
-	suite.Require().NoError(err)
+
+	rewrap := func(malleate func(client.TxBuilder)) sdk.Tx {
+		builder := suite.clientCtx.TxConfig.NewTxBuilder()
+		_, err := unprotectedTx.BuildTx(builder, evmtypes.DefaultEVMDenom)
+		suite.Require().NoError(err)
+		malleate(builder)
+		return builder.GetTx()
+	}
+	tmTx := rewrap(func(client.TxBuilder) {})
+	// The Ethereum signature does not cover these body fields, so anyone can set them on a pending tx.
+	unorderedTx := rewrap(func(b client.TxBuilder) { b.SetUnordered(true) })
+	timeoutTx := rewrap(func(b client.TxBuilder) { b.SetTimeoutTimestamp(time.Now().Add(time.Hour)) })
 
 	testCases := []struct {
 		name                string
@@ -73,6 +85,9 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 		},
 		{"invalid, reject unprotected txs", tmTx, false, false, false},
 		{"successful, allow unprotected txs", tmTx, true, false, true},
+		{"invalid, unordered body", unorderedTx, true, false, false},
+		{"invalid, body timeout timestamp", timeoutTx, true, false, false},
+		{"successful, recheck skips body validation", unorderedTx, true, true, true},
 	}
 
 	for _, tc := range testCases {
