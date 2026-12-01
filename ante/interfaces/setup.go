@@ -59,7 +59,7 @@ func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, ba
 		}
 	}
 
-	// The Ethereum signature covers only MsgEthereumTx.Raw, so anyone can set the wrapper fields checked below; each must be empty or match Raw.
+	// The Ethereum signature covers only MsgEthereumTx.Raw, so anyone can set the wrapper fields checked below; each must be empty, fixed, or match Raw.
 	wrapperTx, ok := tx.(protoTxProvider)
 	if !ok {
 		return errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid tx type %T, didn't implement interface protoTxProvider", tx)

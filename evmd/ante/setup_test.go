@@ -7,6 +7,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/client"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/evmos/ethermint/ante/interfaces"
 	"github.com/evmos/ethermint/tests"
@@ -74,20 +75,22 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 		allowUnprotectedTxs bool
 		reCheckTx           bool
 		expErr              string
+		expErrIs            error
 	}{
-		{"invalid transaction type", &invalidTx{}, false, false, "didn't implement interface protoTxProvider"},
+		{"invalid transaction type", &invalidTx{}, false, false, "didn't implement interface protoTxProvider", errortypes.ErrUnknownRequest},
 		{
 			"invalid sender",
 			evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &addr, big.NewInt(10), 1000, big.NewInt(1), nil, nil, nil, nil),
 			true,
 			false,
 			"sender address is missing",
+			errortypes.ErrInvalidRequest,
 		},
-		{"invalid, reject unprotected txs", tmTx, false, false, "rejected unprotected Ethereum transaction"},
-		{"successful, allow unprotected txs", tmTx, true, false, ""},
-		{"invalid, unordered body", unorderedTx, true, false, "Unordered should be false"},
-		{"invalid, body timeout timestamp", timeoutTx, true, false, "TimeoutTimestamp should be nil"},
-		{"successful, recheck skips body validation", unorderedTx, true, true, ""},
+		{"invalid, reject unprotected txs", tmTx, false, false, "rejected unprotected Ethereum transaction", errortypes.ErrNotSupported},
+		{"successful, allow unprotected txs", tmTx, true, false, "", nil},
+		{"invalid, unordered body", unorderedTx, true, false, "Unordered should be false", errortypes.ErrInvalidRequest},
+		{"invalid, body timeout timestamp", timeoutTx, true, false, "TimeoutTimestamp should be nil", errortypes.ErrInvalidRequest},
+		{"successful, recheck skips body validation", unorderedTx, true, true, "", nil},
 	}
 
 	for _, tc := range testCases {
@@ -109,6 +112,7 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 				suite.Require().NoError(err)
 			} else {
 				suite.Require().ErrorContains(err, tc.expErr)
+				suite.Require().ErrorIs(err, tc.expErrIs)
 			}
 		})
 	}
