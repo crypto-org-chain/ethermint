@@ -66,28 +66,28 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 	tmTx := rewrap(func(client.TxBuilder) {})
 	// The Ethereum signature does not cover these body fields, so anyone can set them on a pending tx.
 	unorderedTx := rewrap(func(b client.TxBuilder) { b.SetUnordered(true) })
-	timeoutTx := rewrap(func(b client.TxBuilder) { b.SetTimeoutTimestamp(time.Now().Add(time.Hour)) })
+	timeoutTx := rewrap(func(b client.TxBuilder) { b.SetTimeoutTimestamp(suite.ctx.BlockTime().Add(time.Hour)) })
 
 	testCases := []struct {
 		name                string
 		tx                  sdk.Tx
 		allowUnprotectedTxs bool
 		reCheckTx           bool
-		expPass             bool
+		expErr              string
 	}{
-		{"invalid transaction type", &invalidTx{}, false, false, false},
+		{"invalid transaction type", &invalidTx{}, false, false, "didn't implement interface protoTxProvider"},
 		{
 			"invalid sender",
 			evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &addr, big.NewInt(10), 1000, big.NewInt(1), nil, nil, nil, nil),
 			true,
 			false,
-			false,
+			"sender address is missing",
 		},
-		{"invalid, reject unprotected txs", tmTx, false, false, false},
-		{"successful, allow unprotected txs", tmTx, true, false, true},
-		{"invalid, unordered body", unorderedTx, true, false, false},
-		{"invalid, body timeout timestamp", timeoutTx, true, false, false},
-		{"successful, recheck skips body validation", unorderedTx, true, true, true},
+		{"invalid, reject unprotected txs", tmTx, false, false, "rejected unprotected Ethereum transaction"},
+		{"successful, allow unprotected txs", tmTx, true, false, ""},
+		{"invalid, unordered body", unorderedTx, true, false, "Unordered should be false"},
+		{"invalid, body timeout timestamp", timeoutTx, true, false, "TimeoutTimestamp should be nil"},
+		{"successful, recheck skips body validation", unorderedTx, true, true, ""},
 	}
 
 	for _, tc := range testCases {
@@ -105,10 +105,10 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 
 			err := interfaces.ValidateEthBasic(suite.ctx.WithIsReCheckTx(tc.reCheckTx), tc.tx, &evmParams, baseFee)
 
-			if tc.expPass {
+			if tc.expErr == "" {
 				suite.Require().NoError(err)
 			} else {
-				suite.Require().Error(err)
+				suite.Require().ErrorContains(err, tc.expErr)
 			}
 		})
 	}

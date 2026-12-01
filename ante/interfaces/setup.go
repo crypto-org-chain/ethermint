@@ -59,7 +59,7 @@ func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, ba
 		}
 	}
 
-	// The Ethereum signature covers only MsgEthereumTx.Raw, so every other cosmos wrapper field must be empty, fixed, or derived from Raw.
+	// The Ethereum signature covers only MsgEthereumTx.Raw, so anyone can set the wrapper fields checked below; each must be empty or match Raw.
 	wrapperTx, ok := tx.(protoTxProvider)
 	if !ok {
 		return errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid tx type %T, didn't implement interface protoTxProvider", tx)
@@ -67,10 +67,17 @@ func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, ba
 
 	protoTx := wrapperTx.GetProtoTx()
 	body := protoTx.Body
-	if body.Memo != "" || body.TimeoutHeight != uint64(0) || body.Unordered || body.TimeoutTimestamp != nil ||
-		len(body.NonCriticalExtensionOptions) > 0 {
+	if body.Memo != "" || body.TimeoutHeight != uint64(0) || len(body.NonCriticalExtensionOptions) > 0 {
 		return errorsmod.Wrap(errortypes.ErrInvalidRequest,
-			"for eth tx body Memo TimeoutHeight Unordered TimeoutTimestamp NonCriticalExtensionOptions should be empty")
+			"for eth tx body Memo TimeoutHeight NonCriticalExtensionOptions should be empty")
+	}
+
+	if body.Unordered {
+		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx body Unordered should be false")
+	}
+
+	if body.TimeoutTimestamp != nil {
+		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx body TimeoutTimestamp should be nil")
 	}
 
 	if len(body.ExtensionOptions) != 1 {
