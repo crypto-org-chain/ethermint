@@ -59,8 +59,7 @@ func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, ba
 		}
 	}
 
-	// For eth type cosmos tx, some fields should be verified as zero values,
-	// since we will only verify the signature against the hash of the MsgEthereumTx.Data
+	// The Ethereum signature covers only MsgEthereumTx.Raw, so anyone can set the wrapper fields checked below; each must be empty, fixed, or match Raw.
 	wrapperTx, ok := tx.(protoTxProvider)
 	if !ok {
 		return errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid tx type %T, didn't implement interface protoTxProvider", tx)
@@ -71,6 +70,14 @@ func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, ba
 	if body.Memo != "" || body.TimeoutHeight != uint64(0) || len(body.NonCriticalExtensionOptions) > 0 {
 		return errorsmod.Wrap(errortypes.ErrInvalidRequest,
 			"for eth tx body Memo TimeoutHeight NonCriticalExtensionOptions should be empty")
+	}
+
+	if body.Unordered {
+		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx body Unordered should be false")
+	}
+
+	if body.TimeoutTimestamp != nil {
+		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx body TimeoutTimestamp should be nil")
 	}
 
 	if len(body.ExtensionOptions) != 1 {
