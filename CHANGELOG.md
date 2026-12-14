@@ -54,6 +54,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### Improvements
 
+* (deps) [#NNNN](https://github.com/crypto-org-chain/ethermint/pull/NNNN) chore(deps): bump Go to 1.26.12 and golang.org/x/net to v0.64.0.
 * (deps) [#1144](https://github.com/crypto-org-chain/ethermint/pull/1144) chore(deps): bump Go to 1.26.10.
 
 ### Bug Fixes
