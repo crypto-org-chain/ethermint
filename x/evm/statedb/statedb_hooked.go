@@ -7,7 +7,6 @@ import (
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/ethereum/go-ethereum/common"
-	ethstate "github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/stateless"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
@@ -145,10 +144,6 @@ func (s *HookedStateDB) AddPreimage(hash common.Hash, bytes []byte) {
 
 func (s *HookedStateDB) Witness() *stateless.Witness {
 	return s.inner.Witness()
-}
-
-func (s *HookedStateDB) AccessEvents() *ethstate.AccessEvents {
-	return s.inner.AccessEvents()
 }
 
 func (s *HookedStateDB) SubBalance(addr common.Address, amount *uint256.Int, reason tracing.BalanceChangeReason) uint256.Int {

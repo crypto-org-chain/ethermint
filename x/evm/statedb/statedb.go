@@ -27,7 +27,6 @@ import (
 	"github.com/cosmos/cosmos-sdk/store/v2/cachemulti"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/stateless"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
@@ -883,16 +882,8 @@ func (s *StateDB) emitNativeEvents(contract common.Address, converter EventConve
 	}
 }
 
-/*
-Witness and AccessEvents are utilized for stateless execution and binary tries.
-For now, we just return nil and they are not supported.
-*/
+// Witness returns nil: stateless execution is not supported.
 func (s *StateDB) Witness() *stateless.Witness {
-	// TODO support verkle tries?
-	return nil
-}
-
-func (s *StateDB) AccessEvents() *state.AccessEvents {
 	return nil
 }
 

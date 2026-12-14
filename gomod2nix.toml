@@ -64,6 +64,9 @@ schema = 3
   [mod."filippo.io/keygen"]
     version = "v0.0.0-20260114151900-8e2790ea4c5b"
     hash = "sha256-36NIWgiUDq+blLYIiP6pB4CoJcPdwTYcr+oS2jcZozE="
+  [mod."github.com/0xPolygonHermez/zisk/ziskasm/lang/go"]
+    version = "v0.0.0-20261103142117-f557332704da"
+    hash = "sha256-E0U2YLAAIxnY0uSKsQJkxFaCn5IJj734++pMQiD5pCk="
   [mod."github.com/99designs/go-keychain"]
     version = "v0.0.0-20191008050251-8e49817e8af4"
     hash = "sha256-4EndKcspGC3GOPCmctXF1NnWzxWwMyY/OQpFMmr8Sc0="
@@ -347,9 +350,9 @@ schema = 3
     version = "v0.0.0-20250911101455-f9e208c548ab"
     hash = "sha256-4NBADIRV6mJ645F8u5MKxfNv9S1XgCs+pXwPOCoI06s="
   [mod."github.com/ethereum/go-ethereum"]
-    version = "v1.10.20-0.20261029080720-43022f1730ed"
-    hash = "sha256-D8eJYTXoFEWHA5epS+x/3Bh7nv9yJew8tYh1rzG2QsM="
-    replaced = "github.com/crypto-org-chain/go-ethereum"
+    version = "v1.10.20-0.20261214165655-1baad581e75c"
+    hash = "sha256-mKeQ3AOHqDpjJ+7uS303JtdOR5+bj1Hc0FLJC/wyI30="
+    replaced = "github.com/JayT106/go-ethereum"
   [mod."github.com/fatih/color"]
     version = "v1.18.0"
     hash = "sha256-pP5y72FSbi4j/BjyVq/XbAOFjzNjMxZt2R/lFFxGWvY="
@@ -788,9 +791,6 @@ schema = 3
   [mod."github.com/sasha-s/go-deadlock"]
     version = "v0.3.9"
     hash = "sha256-eH87hn1sP9O8BEHt3M899Cw2HYFNuzRXdYlnJQJfdsI="
-  [mod."github.com/shirou/gopsutil"]
-    version = "v3.21.11+incompatible"
-    hash = "sha256-tcH5zN94yZhKtg8wAUfojlqdyguifuPTBLPso3KF7QA="
   [mod."github.com/shirou/gopsutil/v4"]
     version = "v4.26.9"
     hash = "sha256-7l0enryn4D0wi1tQaLGhqPjeg4zUHiVKIOvNlYGJjU4="
@@ -876,6 +876,9 @@ schema = 3
   [mod."github.com/yusufpapurcu/wmi"]
     version = "v1.2.4"
     hash = "sha256-N+YDBjOW59YOsZ2lRBVtFsEEi48KhNQRb63/0ZSU3bA="
+  [mod."github.com/zeebo/blake3"]
+    version = "v0.2.4"
+    hash = "sha256-Q8KSVhnSR1cwfTp4LkPdfI1UWWkDDHa9fslNsa3Qfo8="
   [mod."github.com/zondax/golem"]
     version = "v0.27.0"
     hash = "sha256-I2Sq9O2HdeL48c8EhBPv3QwDxtV/sjdiKGYZ9UHFfUQ="

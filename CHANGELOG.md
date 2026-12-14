@@ -39,6 +39,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### State Machine Breaking
 
+* (deps) [#1176](https://github.com/crypto-org-chain/ethermint/pull/1176) chore(deps): bump go-ethereum to v1.17.11.
 * (ante) [#1168](https://github.com/crypto-org-chain/ethermint/pull/1168) fix(ante): reject eth txs whose tx body sets Unordered or TimeoutTimestamp.
 * (deps) [#1146](https://github.com/crypto-org-chain/ethermint/pull/1146) feat!: build against cosmos-sdk v0.55, drop x/params and textual sign mode.
 * (deps) [#1136](https://github.com/crypto-org-chain/ethermint/pull/1136) feat: integrate go-ethereum v1.17, see `docs/upgrade/go-ethereum-v1.17.md`.

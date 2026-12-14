@@ -403,9 +403,7 @@ func (k *Keeper) ApplyMessageWithConfig(
 
 	if tracer != nil {
 		defer func() {
-			if tracer.OnTxEnd != nil {
-				tracer.OnTxEnd(&ethtypes.Receipt{GasUsed: gasUsed}, err)
-			}
+			tracer.EmitTxEnd(&ethtypes.Receipt{GasUsed: gasUsed}, nil, err)
 		}()
 
 		tracer.EmitGasChange(tracing.Gas{}, tracing.Gas{Execution: msg.GasLimit}, tracing.GasChangeTxInitialBalance)
