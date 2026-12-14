@@ -67,8 +67,8 @@ github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/cloudmock v0
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/cloudmock v0.56.0/go.mod h1:rqP9UEhOXv9WhQ7Gjz+G5y/pf8+BJZW5/Ts0AhE0PwE=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.56.0 h1:0YP0+/ixwu+Uqeu/FGiBZNQ19huiUxxiPXIc9WsLKuQ=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.56.0/go.mod h1:6ZZMQhZKDvUvkJw2rc+oDP90tMMzuU/J+5HG1ZmPOmE=
-github.com/JayT106/go-ethereum v1.10.20-0.20261214165655-1baad581e75c h1:KKm5gHJEMeh/Y6aw1VUHMvY4XVeI6cIEEMUA/Xse5ks=
-github.com/JayT106/go-ethereum v1.10.20-0.20261214165655-1baad581e75c/go.mod h1:fNDrOOwG5/Ei9EyhZcnBKlR5OGoa/VYvIfG5wiA+l8U=
+github.com/JayT106/go-ethereum v1.10.20-0.20261214170758-8b1fc467dc24 h1:lvs/8FlP+en9s24R6m8u6U6u0YCJ4F2ieDyVoHsmJ8A=
+github.com/JayT106/go-ethereum v1.10.20-0.20261214170758-8b1fc467dc24/go.mod h1:fNDrOOwG5/Ei9EyhZcnBKlR5OGoa/VYvIfG5wiA+l8U=
 github.com/Knetic/govaluate v3.0.1-0.20171022003610-9aa49832a739+incompatible/go.mod h1:r7JcOSlj0wfOMncg0iLm8Leh48TZaKVeNIfJntJ2wa0=
 github.com/Masterminds/semver/v3 v3.5.0 h1:kQceYJfbupGfZOKZQg0kou0DgAKhzDg2NZPAwZ/2OOE=
 github.com/Masterminds/semver/v3 v3.5.0/go.mod h1:4V+yj/TJE1HU9XfppCwVMZq3I84lprf4nC11bSS5beM=

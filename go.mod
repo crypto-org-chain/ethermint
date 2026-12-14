@@ -375,7 +375,7 @@ replace (
 	// release/v0.55.x
 	github.com/cosmos/cosmos-sdk => github.com/crypto-org-chain/cosmos-sdk v0.50.6-0.20261118030422-b495f1d247db
 	// head of crypto-org-chain/go-ethereum#22; switch back to release/1.17 once merged
-	github.com/ethereum/go-ethereum => github.com/JayT106/go-ethereum v1.10.20-0.20261214165655-1baad581e75c
+	github.com/ethereum/go-ethereum => github.com/JayT106/go-ethereum v1.10.20-0.20261214170758-8b1fc467dc24
 	// Fix upstream GHSA-h395-qcrw-5vmq vulnerability.
 	// TODO Remove it: https://github.com/cosmos/cosmos-sdk/issues/10409
 	github.com/gin-gonic/gin => github.com/gin-gonic/gin v1.9.1

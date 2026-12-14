@@ -350,8 +350,8 @@ schema = 3
     version = "v0.0.0-20250911101455-f9e208c548ab"
     hash = "sha256-4NBADIRV6mJ645F8u5MKxfNv9S1XgCs+pXwPOCoI06s="
   [mod."github.com/ethereum/go-ethereum"]
-    version = "v1.10.20-0.20261214165655-1baad581e75c"
-    hash = "sha256-mKeQ3AOHqDpjJ+7uS303JtdOR5+bj1Hc0FLJC/wyI30="
+    version = "v1.10.20-0.20261214170758-8b1fc467dc24"
+    hash = "sha256-Xqk0gjrrP5O1AyKoUxZ2dhNtFmQW9wRSggPiHowr58w="
     replaced = "github.com/JayT106/go-ethereum"
   [mod."github.com/fatih/color"]
     version = "v1.18.0"

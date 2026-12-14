@@ -22,13 +22,13 @@
   tracer is attached or `extra_eips` is non-empty. With the default
   `evm.tracer = ""` no tracer is attached, so block execution uses it.
 - **Tracing**: new multi-dimensional `OnEnterV2`, `OnExitV2`, `OnOpcodeV2`,
-  `OnFaultV2` and `OnGasChangeV2` hooks; self-destructed accounts now also
+  `OnFaultV2`, `OnGasChangeV2` and `OnTxEndV2` hooks; self-destructed accounts now also
   report their nonce reset; `callTracer` reports the index of each log within
   its transaction.
 - **EIP-7825 gas cap in `eth_estimateGas`**: under Osaka, estimates never exceed
   `MaxTxGas` (2^24).
-- **Binary trie replaces Verkle**: the Verkle tree code (`go-verkle`, `go-ipa`)
-  is gone upstream.
+- **Verkle and binary trie removed**: upstream dropped the Verkle tree code
+  and, in v1.17.11, the binary trie and EIP-4762.
 
 ## Breaking changes
 
@@ -80,6 +80,9 @@
 - `EVM.Call` and `EVM.Create` take and return a `vm.GasBudget`.
 - `statedb.Transfer` takes the fork rules (`*params.Rules`).
 - `core.ErrMaxInitCodeSizeExceeded` moved to `vm.ErrMaxInitCodeSizeExceeded`.
+- End a traced tx with `Hooks.EmitTxEnd`, not `OnTxEnd`: `callTracer`,
+  `structLogger` and `muxTracer` register only `OnTxEndV2`.
+- `StateDB.AccessEvents` and `HookedStateDB.AccessEvents` are removed.
 - `types.NewTracer` and `Keeper.Tracer` return nil for an empty or unknown
   tracer name (before: a no-op tracer), so check for nil before using the hooks.
 - Call `evm.Release()` once you are done with an EVM from `vm.NewEVM` or
