@@ -44,6 +44,7 @@ import (
 type CustomContractFn func(sdk.Context, ethparams.Rules) vm.PrecompiledContract
 
 // PreinstallAddressPolicy returns an error if no preinstall may be placed at addr.
+// It runs in consensus, so it must be deterministic.
 type PreinstallAddressPolicy func(ctx sdk.Context, addr common.Address) error
 
 // GasNoLimit is the value for keeper.queryMaxGasLimit in case there is no limit
@@ -419,7 +420,7 @@ func (k Keeper) DeleteHeaderHash(ctx sdk.Context, height uint64) {
 }
 
 func (k *Keeper) AddPreinstalls(ctx sdk.Context, preinstalls []types.Preinstall) error {
-	// Checked for all targets before any is written, so a refused batch leaves no partial writes.
+	// Checked for all targets before any is written, so a policy refusal leaves no partial writes.
 	if k.preinstallAddressPolicy != nil {
 		for _, preinstall := range preinstalls {
 			if err := k.preinstallAddressPolicy(ctx, common.HexToAddress(preinstall.Address)); err != nil {
