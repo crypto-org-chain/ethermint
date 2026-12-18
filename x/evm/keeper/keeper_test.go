@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	_ "embed"
+	"errors"
 	"math"
 	"math/big"
 	"strings"
@@ -199,6 +200,56 @@ func (suite *KeeperTestSuite) TestAddPreinstallsRejectsReservedAddresses() {
 			suite.Require().ErrorIs(err, types.ErrInvalidPreinstall)
 		})
 	}
+}
+
+func (suite *KeeperTestSuite) TestAddPreinstallsAddressPolicy() {
+	refused := common.HexToAddress("0x00000000000000000000000000000000000B0b00")
+	allowed := common.HexToAddress("0x00000000000000000000000000000000000A11cE")
+	errRefused := errors.New("refused")
+	preinstall := func(addr common.Address) types.Preinstall {
+		return types.Preinstall{Name: "test", Address: addr.Hex(), Code: "0x6001"}
+	}
+	hasCode := func(addr common.Address) bool {
+		acct := suite.App.EvmKeeper.GetAccount(suite.Ctx, addr)
+		return acct != nil && acct.IsContract()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		targets []common.Address
+		expErr  error
+	}{
+		{"allowed", []common.Address{allowed}, nil},
+		{"refused", []common.Address{refused}, errRefused},
+		{"refused after allowed", []common.Address{allowed, refused}, errRefused},
+	} {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			suite.App.EvmKeeper.SetPreinstallAddressPolicy(func(_ sdk.Context, addr common.Address) error {
+				if addr == refused {
+					return errRefused
+				}
+				return nil
+			})
+
+			var preinstalls []types.Preinstall
+			for _, addr := range tc.targets {
+				preinstalls = append(preinstalls, preinstall(addr))
+			}
+			err := suite.App.EvmKeeper.AddPreinstalls(suite.Ctx, preinstalls)
+			if tc.expErr != nil {
+				suite.Require().ErrorIs(err, tc.expErr)
+			} else {
+				suite.Require().NoError(err)
+				suite.Require().True(hasCode(allowed))
+			}
+			suite.Require().False(hasCode(refused))
+		})
+	}
+
+	suite.Require().Panics(func() {
+		suite.App.EvmKeeper.SetPreinstallAddressPolicy(func(sdk.Context, common.Address) error { return nil })
+	})
 }
 
 func (suite *KeeperTestSuite) deployHistoryContract() {
