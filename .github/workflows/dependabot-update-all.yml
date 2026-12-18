@@ -89,10 +89,6 @@ jobs:
           nix_path: nixpkgs=channel:nixos-26.11
           extra_nix_config: |
             access-tokens = github.com=${{ github.token }}
-      # Pull only: Dependabot runs get no cachix token, so nothing is pushed.
-      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18
-        with:
-          name: crypto-ethermint
       # From Dependabot's commit message, not the PR title, which a writer can edit. No -u, so other
       # modules rise only to the minimums the PR's dependencies require.
       - name: Update Go modules
@@ -184,8 +180,8 @@ jobs:
           private-key: "${{ secrets.APPROVER_PRIVATE_KEY }}"
           permission-contents: write
           permission-pull-requests: write
-      - *checkout-base
-      # Only the approver App's own auto-merge and approvals: a human's stay.
+      # Only the approver App's own auto-merge and approvals: a human's stay. No checkout, so
+      # nothing but the API can stop this undo.
       - name: Disable auto-merge and dismiss approvals
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -207,7 +203,7 @@ jobs:
             retry gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --disable-auto
           fi
           reviews=$(retry gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" |
-            scripts/dependabot/check.sh approver-reviews "${APPROVER}[bot]")
+            jq -rs --arg me "${APPROVER}[bot]" 'add // [] | .[] | select(.user.login == $me and .state == "APPROVED") | .id')
           for id in $reviews; do
             retry gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews/$id/dismissals" \
               -f event=DISMISS -f message="Dependabot pushed again; the checks run again" --silent

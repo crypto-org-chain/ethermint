@@ -58,9 +58,16 @@ jobs:
               continue
             fi
             # Dependabot does not rebase a branch another account pushed to, so a conflicting PR
-            # would stay armed and never merge; disarmed, it shows as an ordinary conflicting PR.
-            mergeable=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json mergeable --jq .mergeable || true)
-            if [ "$mergeable" = CONFLICTING ] && gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --disable-auto; then
+            # the approver App armed would stay armed and never merge; disarmed, it shows as an
+            # ordinary conflicting PR. A human's arm (enabledBy a User, not a Bot) stays.
+            # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+            state=$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$number" \
+              -f query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) { mergeable autoMergeRequest { enabledBy { __typename } } } } }' \
+              --jq '.data.repository.pullRequest | "\(.mergeable) \(.autoMergeRequest.enabledBy.__typename // "")"' || true)
+            mergeable=${state%% *}
+            if [ "$state" = "CONFLICTING Bot" ] &&
+              gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --disable-auto; then
               echo "::warning::#$number conflicts with develop, so auto-merge is off; comment '@dependabot recreate' on it"
             else
               echo "::warning::could not update #$number (mergeable: ${mergeable:-unknown})"

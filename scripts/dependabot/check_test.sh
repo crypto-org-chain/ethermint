@@ -76,7 +76,7 @@ expect_output "go-get-targets: one per dependency" $'github.com/onsi/gomega@v1.3
   '[{"dependencyName":"github.com/onsi/gomega","newVersion":"1.38.3"},{"dependencyName":"github.com/onsi/ginkgo/v2","newVersion":"2.25.4"}]' go-get-targets
 expect "go-get-targets: flag as module" hold '[{"dependencyName":"-modfile=x","newVersion":"1.0.0"}]' go-get-targets
 expect "go-get-targets: space in version" hold '[{"dependencyName":"github.com/onsi/gomega","newVersion":"1.0.0 -x"}]' go-get-targets
-expect "go-get-targets: no dependencies" hold '[]' go-get-targets
+expect "go-get-targets: empty list" hold '[]' go-get-targets
 expect "go-get-targets: malformed metadata" hold 'not json' go-get-targets
 
 repo=$tmp/repo
@@ -154,16 +154,12 @@ expect "go-files: file removed that update-all kept" hold '{"files":[{"filename"
 expect "go-files: rename" hold '{"files":[{"filename":"go.mod","previous_filename":"x.mod","status":"renamed","sha":"aaa"}]}' go-files "$built"
 expect "go-files: malformed compare" hold 'not json' go-files "$built"
 
-reviews='[{"id":1,"user":{"login":"approver[bot]"},"state":"APPROVED"},{"id":2,"user":{"login":"alice"},"state":"APPROVED"}]
-[{"id":3,"user":{"login":"approver[bot]"},"state":"DISMISSED"},{"id":4,"user":{"login":"approver[bot]"},"state":"APPROVED"}]'
-expect_output "approver-reviews: own approvals across pages" $'1\n4' "$reviews" approver-reviews "approver[bot]"
-expect_output "approver-reviews: no reviews" "" "" approver-reviews "approver[bot]"
-expect "approver-reviews: malformed reviews" hold 'not json' approver-reviews "approver[bot]"
-
-printf 'ignore:\n- dependency-name: example.com/other\n' > "$tmp/missing.yml"
-printf 'ignore:\n  - dependency-name: "google.golang.org/grpc"\n' > "$tmp/ignored.yml"
+printf -- '- package-ecosystem: gomod\n  ignore:\n  - dependency-name: example.com/other\n' > "$tmp/missing.yml"
+printf -- '- package-ecosystem: "gomod"\n  ignore:\n  - dependency-name: "google.golang.org/grpc"\n' > "$tmp/ignored.yml"
+printf -- '- package-ecosystem: docker\n  ignore:\n  - dependency-name: google.golang.org/grpc\n- package-ecosystem: gomod\n' > "$tmp/other.yml"
 expect "replaced-ignored: replaced module ignored" pass "" replaced-ignored "$tmp/replace.mod" "$tmp/ignored.yml"
 expect "replaced-ignored: replaced module not ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/missing.yml"
+expect "replaced-ignored: ignored by another ecosystem" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/other.yml"
 expect "replaced-ignored: no replaces" pass "" replaced-ignored "$tmp/base.mod" "$tmp/missing.yml"
 
 expect "unlinked: no allowed module linked" pass $'github.com/stretchr/testify\ngithub.com/onsi/gomega/v2' unlinked

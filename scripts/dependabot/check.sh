@@ -19,7 +19,6 @@ usage: check.sh module NAME
        check.sh file-changes HEAD_SHA OUT_DIR
        check.sh go-mod-scope NAME OLD_GO_MOD NEW_GO_MOD
        check.sh go-files EXPECTED_JSON < COMPARE_JSON
-       check.sh approver-reviews LOGIN < REVIEW_PAGES_JSON
        check.sh unlinked < LINKED_MODULES
        check.sh replaced-ignored GO_MOD DEPENDABOT_YML
 EOF
@@ -37,9 +36,9 @@ module() {
 }
 
 # Prints a `go get` argument per dependency in fetch-metadata's updated-dependencies-json (stdin),
-# refusing anything that is not a plain module path and version.
+# refusing anything that is not a plain module path and version, including an empty list.
 go-get-targets() {
-  local deps name version n=0
+  local deps name version
   deps=$(jq -r '.[] | "\(.dependencyName) \(.newVersion)"')
   while read -r name version; do
     if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9./_~-]*$ && "$version" =~ ^[0-9A-Za-z.+-]+$ ]]; then
@@ -47,12 +46,7 @@ go-get-targets() {
       return 1
     fi
     echo "$name@v$version"
-    n=$((n + 1))
   done <<< "$deps"
-  if [ "$n" = 0 ]; then
-    echo "no dependencies in the PR metadata" >&2
-    return 1
-  fi
 }
 
 # Maps each path in `git diff --cached --raw -z --no-renames --no-abbrev` (stdin) to its new blob,
@@ -113,11 +107,6 @@ go-files() {
   fi
 }
 
-# IDs of LOGIN's approvals in `gh api --paginate .../reviews` output (stdin, one array per page).
-approver-reviews() {
-  jq -rs --arg me "$1" 'add // [] | .[] | select(.user.login == $me and .state == "APPROVED") | .id'
-}
-
 # No module that may auto-merge is in the list of linked module paths (stdin, one per line).
 # Empty input fails, since it means listing the modules failed.
 unlinked() {
@@ -135,11 +124,13 @@ unlinked() {
   fi
 }
 
-# Dependabot ignores every replaced module: bumping its require line changes nothing that builds.
+# Dependabot's gomod entry ignores every replaced module, whose PRs would build nothing new. One
+# way only: the entry may ignore other modules too.
 replaced-ignored() {
   local replaced ignored missing
   replaced=$(go mod edit -json "$1" | jq -r '.Replace[]?.Old.Path' | sort -u)
-  ignored=$(sed -nE 's/^[[:space:]]*-[[:space:]]+dependency-name:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$2")
+  ignored=$(awk '{ gsub(/"/, "") } $1 == "-" && $2 == "package-ecosystem:" { ecosystem = $3 }
+    ecosystem == "gomod" && $1 == "-" && $2 == "dependency-name:" { print $3 }' "$2")
   missing=$(comm -23 <(printf '%s\n' "$replaced") <(sort -u <<< "$ignored") | grep -v '^$' || true)
   if [ -n "$missing" ]; then
     echo "add to the gomod ignore list in $2: $missing" >&2
@@ -148,7 +139,7 @@ replaced-ignored() {
 }
 
 case "${1:-}" in
-  module | go-files | approver-reviews) [ $# = 2 ] || usage ;;
+  module | go-files) [ $# = 2 ] || usage ;;
   go-get-targets | staged-files | unlinked) [ $# = 1 ] || usage ;;
   file-changes | replaced-ignored) [ $# = 3 ] || usage ;;
   go-mod-scope) [ $# = 4 ] || usage ;;
