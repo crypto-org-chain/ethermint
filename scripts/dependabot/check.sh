@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that decide whether a Dependabot PR may merge without human review.
-# Every subcommand exits 0 only when the PR may auto-merge, so any error holds it.
+# Every subcommand exits 0 only when its check passes, so any error holds the PR or fails CI.
 set -euo pipefail
 
 # Only modules no non-test package links (the unlinked subcommand checks this in CI): anything the
@@ -66,9 +66,15 @@ go-files() {
 }
 
 # No module that may auto-merge is in the list of linked module paths (stdin, one per line).
+# Empty input fails, since it means listing the modules failed.
 unlinked() {
-  local linked status=0
-  linked=$(grep -Fx -f <(printf '%s\n' "${AUTO_MERGE_MODULES[@]}")) || status=$?
+  local all linked status=0
+  all=$(cat)
+  if [ -z "$all" ]; then
+    echo "no linked modules given" >&2
+    return 1
+  fi
+  linked=$(grep -Fx -f <(printf '%s\n' "${AUTO_MERGE_MODULES[@]}") <<< "$all") || status=$?
   [ "$status" -le 1 ] || return "$status"
   if [ -n "$linked" ]; then
     echo "linked by non-test packages, so not safe to auto-merge: $linked" >&2

@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   dependabot-scripts:
-    name: Test dependabot scripts
+    name: Check dependabot scripts
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -34,6 +34,7 @@ jobs:
       - run: scripts/dependabot/check_test.sh
         if: env.GIT_DIFF
       - name: Check auto-merge modules are test-only
+        shell: bash
         run: go list -deps -f '{{with .Module}}{{.Path}}{{end}}' ./... | scripts/dependabot/check.sh unlinked
         if: env.GIT_DIFF
 

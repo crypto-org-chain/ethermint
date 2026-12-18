@@ -98,7 +98,7 @@ expect "go-files: rename" hold '{"files":[{"filename":"go.mod","previous_filenam
 expect "go-files: malformed compare" hold 'not json' go-files "$built"
 
 expect "unlinked: no allowed module linked" pass $'github.com/stretchr/testify\ngithub.com/onsi/gomega/v2' unlinked
-expect "unlinked: nothing linked" pass "" unlinked
+expect "unlinked: empty module list" hold "" unlinked
 expect "unlinked: allowed module linked" hold $'github.com/cosmos/cosmos-sdk\ngithub.com/onsi/gomega' unlinked
 
 expect "unknown subcommand" usage "" usage
