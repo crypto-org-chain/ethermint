@@ -383,9 +383,10 @@ func (suite *BackendTestSuite) TestReceiptWaiter_BlocksUntilNewBlock() {
 	headers := suite.withHeaderStream()
 	w := suite.backend.newReceiptWaiter()
 
+	// start precedes the context so the deadline cannot begin before it.
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*_receiptPollInterval)
 	defer cancel()
-	start := time.Now()
 	suite.Require().False(w.wait(ctx), "must not wake without a new block")
 	suite.Require().GreaterOrEqual(time.Since(start), 3*_receiptPollInterval)
 

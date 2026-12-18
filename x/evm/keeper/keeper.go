@@ -43,6 +43,10 @@ import (
 // CustomContractFn defines a custom precompiled contract generator with ctx, rules and returns a precompiled contract.
 type CustomContractFn func(sdk.Context, ethparams.Rules) vm.PrecompiledContract
 
+// PreinstallAddressPolicy returns an error if no preinstall may be placed at addr.
+// It runs in consensus, so it must be deterministic.
+type PreinstallAddressPolicy func(ctx sdk.Context, addr common.Address) error
+
 // GasNoLimit is the value for keeper.queryMaxGasLimit in case there is no limit
 const GasNoLimit = 0
 
@@ -83,6 +87,8 @@ type Keeper struct {
 	hooks types.EvmHooks
 
 	customContractFns []CustomContractFn
+
+	preinstallAddressPolicy PreinstallAddressPolicy
 
 	// queryMaxGasLimit max amount of gas allowed during a single tx execution, 0 means no limit
 	queryMaxGasLimit uint64
@@ -229,6 +235,17 @@ func (k *Keeper) SetHooks(eh types.EvmHooks) *Keeper {
 	}
 
 	k.hooks = eh
+	return k
+}
+
+// SetPreinstallAddressPolicy sets an extra rule that AddPreinstalls applies to every target address.
+// It panics if called more than once.
+func (k *Keeper) SetPreinstallAddressPolicy(p PreinstallAddressPolicy) *Keeper {
+	if k.preinstallAddressPolicy != nil {
+		panic("cannot set preinstall address policy twice")
+	}
+
+	k.preinstallAddressPolicy = p
 	return k
 }
 
@@ -416,6 +433,12 @@ func (k *Keeper) AddPreinstalls(ctx sdk.Context, preinstalls []types.Preinstall)
 		if address == ethparams.SystemAddress {
 			return errorsmod.Wrapf(types.ErrInvalidPreinstall,
 				"preinstall %s, address %s is the system address", preinstall.Name, preinstall.Address)
+		}
+
+		if k.preinstallAddressPolicy != nil {
+			if err := k.preinstallAddressPolicy(ctx, address); err != nil {
+				return err
+			}
 		}
 
 		// check that the address does not conflict with the precompiles

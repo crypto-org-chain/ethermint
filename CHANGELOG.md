@@ -39,6 +39,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### State Machine Breaking
 
+* (ante) [#1168](https://github.com/crypto-org-chain/ethermint/pull/1168) fix(ante): reject eth txs whose tx body sets Unordered or TimeoutTimestamp.
 * (deps) [#1146](https://github.com/crypto-org-chain/ethermint/pull/1146) feat!: build against cosmos-sdk v0.55, drop x/params and textual sign mode.
 * (deps) [#1136](https://github.com/crypto-org-chain/ethermint/pull/1136) feat: integrate go-ethereum v1.17, see `docs/upgrade/go-ethereum-v1.17.md`.
 * (ante) [#1153](https://github.com/crypto-org-chain/ethermint/pull/1153) fix(ante): reject `eth_secp256k1` signatures outside DIRECT and LEGACY_AMINO_JSON, and EIP-712 txs with unsigned fields set.
@@ -53,6 +54,8 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### Improvements
 
+* (deps) [#1181](https://github.com/crypto-org-chain/ethermint/pull/1181) chore(deps): bump Go to 1.26.12 and golang.org/x/net to v0.64.0.
+* (evm) [#1179](https://github.com/crypto-org-chain/ethermint/pull/1179) feat(evm): let apps refuse preinstall target addresses.
 * (deps) [#1144](https://github.com/crypto-org-chain/ethermint/pull/1144) chore(deps): bump Go to 1.26.10.
 
 ### Bug Fixes
@@ -61,6 +64,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 * (rpc) [#1109](https://github.com/crypto-org-chain/ethermint/pull/1109) fix(rpc): cap log filter address/topic lists and honor context cancellation in eth_getLogs.
 * (ante) [#1111](https://github.com/crypto-org-chain/ethermint/pull/1111) fix(ante): enforce EIP-3607 after Prague, exempting only EIP-7702 delegation designations.
 * (evm) [#1119](https://github.com/crypto-org-chain/ethermint/pull/1119) fix(evm): warm the EIP-7702 delegation target of the tx destination before the top-level call, matching go-ethereum gas metering.
+* (evm) [#1165](https://github.com/crypto-org-chain/ethermint/pull/1165) fix(evm): return a copy of contract code from GetCode.
 
 ## [v0.24.0] - 2026-09-23
 
