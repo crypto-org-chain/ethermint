@@ -160,6 +160,12 @@ printf -- '- package-ecosystem: docker\n  ignore:\n  - dependency-name: google.g
 expect "replaced-ignored: replaced module ignored" pass "" replaced-ignored "$tmp/replace.mod" "$tmp/ignored.yml"
 expect "replaced-ignored: replaced module not ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/missing.yml"
 expect "replaced-ignored: ignored by another ecosystem" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/other.yml"
+printf -- '- directory: /\n  package-ecosystem: docker\n  ignore:\n  - dependency-name: google.golang.org/grpc\n- package-ecosystem: gomod\n' > "$tmp/order.yml"
+printf -- '- package-ecosystem: gomod\n  allow:\n  - dependency-name: google.golang.org/grpc\n' > "$tmp/allow.yml"
+printf -- '- package-ecosystem: gomod\n  ignore:\n  - dependency-name: google.golang.org/grpc\n    update-types: [version-update:semver-major]\n' > "$tmp/partial.yml"
+expect "replaced-ignored: ecosystem not the first key" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/order.yml"
+expect "replaced-ignored: allowed, not ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/allow.yml"
+expect "replaced-ignored: only some updates ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/partial.yml"
 expect "replaced-ignored: no replaces" pass "" replaced-ignored "$tmp/base.mod" "$tmp/missing.yml"
 
 expect "unlinked: no allowed module linked" pass $'github.com/stretchr/testify\ngithub.com/onsi/gomega/v2' unlinked

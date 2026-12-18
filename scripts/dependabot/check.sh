@@ -124,13 +124,23 @@ unlinked() {
   fi
 }
 
-# Dependabot's gomod entry ignores every replaced module, whose PRs would build nothing new. One
-# way only: the entry may ignore other modules too.
+# Dependabot's gomod entry ignores every update of every replaced module, whose PRs would build
+# nothing new. One way only: the entry may ignore other modules too. An ignore with versions or
+# update-types, or one listed before the entry's package-ecosystem, does not count.
 replaced-ignored() {
   local replaced ignored missing
   replaced=$(go mod edit -json "$1" | jq -r '.Replace[]?.Old.Path' | sort -u)
-  ignored=$(awk '{ gsub(/"/, "") } $1 == "-" && $2 == "package-ecosystem:" { ecosystem = $3 }
-    ecosystem == "gomod" && $1 == "-" && $2 == "dependency-name:" { print $3 }' "$2")
+  ignored=$(awk 'BEGIN { item = -1 }
+    $1 ~ /^#/ { next }
+    { gsub(/"/, ""); match($0, /^ */); indent = RLENGTH
+      if ($1 == "-") { key = $2; value = $3 } else { key = $1; value = $2 } }
+    $1 == "-" && (item < 0 || indent <= item) { item = indent; ecosystem = ""; section = ""; name = "" }
+    ($1 != "-" && indent == item + 2) || ($1 == "-" && indent == item) { section = key; name = "" }
+    key == "package-ecosystem:" { ecosystem = value }
+    key == "dependency-name:" { name = ecosystem == "gomod" && section == "ignore:" ? value : "" }
+    key == "dependency-name:" && name != "" { ignored[name] = 1 }
+    (key == "versions:" || key == "update-types:") && name != "" { partial[name] = 1 }
+    END { for (n in ignored) if (!(n in partial)) print n }' "$2")
   missing=$(comm -23 <(printf '%s\n' "$replaced") <(sort -u <<< "$ignored") | grep -v '^$' || true)
   if [ -n "$missing" ]; then
     echo "add to the gomod ignore list in $2: $missing" >&2

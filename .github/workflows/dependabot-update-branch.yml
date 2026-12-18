@@ -58,8 +58,8 @@ jobs:
               continue
             fi
             # Dependabot does not rebase a branch another account pushed to, so a conflicting PR
-            # the approver App armed would stay armed and never merge; disarmed, it shows as an
-            # ordinary conflicting PR. A human's arm (enabledBy a User, not a Bot) stays.
+            # armed by a bot (the approver App) would stay armed and never merge; disarmed, it shows
+            # as an ordinary conflicting PR. A human's arm stays.
             # shellcheck disable=SC2016 # GraphQL variables, not shell ones
             state=$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -F number="$number" \
               -f query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
