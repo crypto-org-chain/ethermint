@@ -54,6 +54,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### Improvements
 
+* (evm) [#1179](https://github.com/crypto-org-chain/ethermint/pull/1179) feat(evm): let apps refuse preinstall target addresses.
 * (deps) [#1144](https://github.com/crypto-org-chain/ethermint/pull/1144) chore(deps): bump Go to 1.26.10.
 
 ### Bug Fixes
