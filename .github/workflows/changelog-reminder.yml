@@ -16,8 +16,17 @@ jobs:
   remind:
     name: Changelog Reminder
     runs-on: ubuntu-latest
-    # Skip draft PRs and PRs starting with: revert, test, chore, ci, docs, style, build, refactor
-    if: "!github.event.pull_request.draft && !contains(github.event.pull_request.title, 'revert') && !contains(github.event.pull_request.title, 'test') && !contains(github.event.pull_request.title, 'chore') && !contains(github.event.pull_request.title, 'ci') && !contains(github.event.pull_request.title, 'docs') && !contains(github.event.pull_request.title, 'style') && !contains(github.event.pull_request.title, 'build') && !contains(github.event.pull_request.title, 'refactor')"
+    # Skip drafts and PR types that never need an entry. startsWith, not contains: "ci" is in "precision".
+    if: >-
+      !github.event.pull_request.draft &&
+      !startsWith(github.event.pull_request.title, 'revert') &&
+      !startsWith(github.event.pull_request.title, 'test') &&
+      !startsWith(github.event.pull_request.title, 'chore') &&
+      !startsWith(github.event.pull_request.title, 'ci') &&
+      !startsWith(github.event.pull_request.title, 'docs') &&
+      !startsWith(github.event.pull_request.title, 'style') &&
+      !startsWith(github.event.pull_request.title, 'build') &&
+      !startsWith(github.event.pull_request.title, 'refactor')
     steps:
       - uses: actions/checkout@v7
       - uses: mskelton/changelog-reminder-action@v3

@@ -36,7 +36,6 @@ jobs:
             **/*.sol
             go.mod
             go.sum
-      - uses: actions/checkout@v7
       - run: semgrep scan --sarif --output=semgrep.sarif --config auto
         env:
           # Upload findings to GitHub Advanced Security Dashboard [step 1/2]
