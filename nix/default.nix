@@ -26,6 +26,19 @@ let
                        'inherit (final) buildPythonPackage flit-core packaging pyproject-hooks;' \
         --replace-fail 'inherit (final) buildPythonPackage flit-core tomli;' \
                        'inherit (final) buildPythonPackage flit-core;'
+      # nixpkgs 26.11 removed the `isPy2` and `isPy27` flags; Python 2 is gone, so they are always false.
+      substituteInPlace mk-poetry-dep.nix \
+        --replace-fail '(!pythonPackages.isPy27)' 'true'
+      # nixpkgs 26.11 treats an empty list substitution as unset and fails the hook build; pass a string.
+      substituteInPlace hooks/default.nix \
+        --replace-fail 'pythonPath = lib.optional (lib.versionOlder python.version "3.9") unparser;' \
+                       'pythonPath = lib.optionalString (lib.versionOlder python.version "3.9") "''${unparser}";'
+      # nixpkgs 26.11 also removed `meld3`, which supervisor 4.x no longer needs.
+      substituteInPlace overrides/default.nix \
+        --replace-fail 'final.python.isPy2' 'false' \
+        --replace-fail 'final.isPy27' 'false' \
+        --replace-fail '            final.meld3
+' ""
     '';
   };
   # Patch gomod2nix's symlink builder to handle split-module monorepos where

@@ -28,6 +28,8 @@ poetry2nix.mkPoetryEnv {
       })
     ) buildSystems)
     // {
+      # nixpkgs 26.11 hatchling needs tomlkit>=0.11.1, but the lock file pins 0.7.2.
+      tomlkit = python311.pkgs.tomlkit;
       # Fix malformed license field in types-requests package
       types-requests = super.types-requests.overridePythonAttrs (old: {
         postPatch = (old.postPatch or "") + ''
