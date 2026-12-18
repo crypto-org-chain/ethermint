@@ -35,6 +35,14 @@ updates:
   cooldown:
     default-days: 3
   open-pull-requests-limit: 10
+  # go.mod replaces these, so a bump of their require line builds nothing new.
+  ignore:
+  - dependency-name: github.com/99designs/keyring
+  - dependency-name: github.com/cometbft/cometbft
+  - dependency-name: github.com/cosmos/cosmos-sdk
+  - dependency-name: github.com/ethereum/go-ethereum
+  - dependency-name: github.com/gin-gonic/gin
+  - dependency-name: github.com/syndtr/goleveldb
   groups:
     cosmos-sdk:
       patterns:

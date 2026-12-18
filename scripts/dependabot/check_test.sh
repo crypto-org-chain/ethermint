@@ -24,6 +24,18 @@ expect() {
   fi
 }
 
+# expect_output NAME WANT STDIN ARGS...: passes and prints exactly WANT.
+expect_output() {
+  local name=$1 want=$2 stdin=$3 got
+  shift 3
+  if got=$("$check" "$@" <<< "$stdin" 2> /dev/null) && [ "$got" = "$want" ]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: got '$got', want '$want'"
+    failed=1
+  fi
+}
+
 gomod() {
   local file=$tmp/$1
   printf "module example.com/app\n\ngo %s\n\nrequire (\n" "$2" > "$file"
@@ -35,6 +47,9 @@ gomod base.mod 1.26.11 "github.com/spf13/cast v1.10.0" "google.golang.org/grpc v
 gomod named.mod 1.26.11 "github.com/spf13/cast v1.10.1" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.40.0 // indirect"
 gomod transitive.mod 1.26.11 "github.com/spf13/cast v1.10.1" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.41.0 // indirect"
 gomod added.mod 1.26.11 "github.com/spf13/cast v1.10.1" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.40.0 // indirect" "golang.org/x/sys v0.30.0 // indirect"
+gomod minor.mod 1.26.11 "github.com/spf13/cast v1.11.0" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.40.0 // indirect"
+gomod prerelease.mod 1.26.11 "github.com/spf13/cast v1.10.1-rc.1" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.40.0 // indirect"
+gomod dropped.mod 1.26.11 "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.40.0 // indirect"
 gomod go-bump.mod 1.27 "github.com/spf13/cast v1.10.1" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.40.0 // indirect"
 cp "$tmp/named.mod" "$tmp/toolchain.mod"
 echo 'toolchain go1.26.12' >> "$tmp/toolchain.mod"
@@ -56,6 +71,13 @@ expect "module: cosmos sdk module needs review" hold "" module cosmossdk.io/math
 expect "module: other major version needs review" hold "" module github.com/onsi/ginkgo
 expect "module: prefix of an allowed module needs review" hold "" module github.com/onsi/gomega/v2
 expect "module: several modules need review" hold "" module "github.com/onsi/ginkgo/v2, github.com/onsi/gomega"
+
+expect_output "go-get-targets: one per dependency" $'github.com/onsi/gomega@v1.38.3\ngithub.com/onsi/ginkgo/v2@v2.25.4' \
+  '[{"dependencyName":"github.com/onsi/gomega","newVersion":"1.38.3"},{"dependencyName":"github.com/onsi/ginkgo/v2","newVersion":"2.25.4"}]' go-get-targets
+expect "go-get-targets: flag as module" hold '[{"dependencyName":"-modfile=x","newVersion":"1.0.0"}]' go-get-targets
+expect "go-get-targets: space in version" hold '[{"dependencyName":"github.com/onsi/gomega","newVersion":"1.0.0 -x"}]' go-get-targets
+expect "go-get-targets: no dependencies" hold '[]' go-get-targets
+expect "go-get-targets: malformed metadata" hold 'not json' go-get-targets
 
 repo=$tmp/repo
 git init -q "$repo"
@@ -84,8 +106,39 @@ else
   failed=1
 fi
 
+repo=$tmp/changes
+git init -q "$repo"
+printf 'a\n' > "$repo/keep"
+printf 'b\n' > "$repo/gone"
+printf 'old\n' > "$repo/same"
+git -C "$repo" add .
+git -C "$repo" -c user.name=t -c user.email=t@t commit -qm base
+git -C "$repo" checkout -qb pr
+printf 'new\n' > "$repo/same"
+git -C "$repo" -c user.name=t -c user.email=t@t commit -qam pr
+head=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" checkout -q -
+printf 'c\n' > "$repo/keep"
+printf 'new\n' > "$repo/same"
+rm "$repo/gone"
+git -C "$repo" add -A
+mkdir "$tmp/out"
+(cd "$repo" && "$check" file-changes "$head" "$tmp/out")
+got="$(cat "$tmp/out/additions.jsonl") $(cat "$tmp/out/deletions.jsonl")"
+want="$(jq -nc --arg c "$(printf 'c\n' | base64)" '{path: "keep", contents: $c}') {\"path\":\"gone\"}"
+if [ "$got" = "$want" ]; then
+  echo "ok   file-changes: only files that differ from the PR head"
+else
+  echo "FAIL file-changes: got $got, want $want"
+  failed=1
+fi
+
 expect "go-mod-scope: only the named module changes" pass "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/named.mod"
-expect "go-mod-scope: no change" pass "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/base.mod"
+expect "go-mod-scope: named module unchanged" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/base.mod"
+expect "go-mod-scope: patch downgrade" hold "" go-mod-scope github.com/spf13/cast "$tmp/named.mod" "$tmp/base.mod"
+expect "go-mod-scope: minor bump" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/minor.mod"
+expect "go-mod-scope: prerelease" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/prerelease.mod"
+expect "go-mod-scope: named module dropped" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/dropped.mod"
 expect "go-mod-scope: transitive bump" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/transitive.mod"
 expect "go-mod-scope: new requirement" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/added.mod"
 expect "go-mod-scope: go directive bump" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/go-bump.mod"
@@ -100,6 +153,18 @@ expect "go-files: file kept that update-all deleted" hold '{"files":[{"filename"
 expect "go-files: file removed that update-all kept" hold '{"files":[{"filename":"go.sum","status":"removed","sha":"bbb"}]}' go-files "$built"
 expect "go-files: rename" hold '{"files":[{"filename":"go.mod","previous_filename":"x.mod","status":"renamed","sha":"aaa"}]}' go-files "$built"
 expect "go-files: malformed compare" hold 'not json' go-files "$built"
+
+reviews='[{"id":1,"user":{"login":"approver[bot]"},"state":"APPROVED"},{"id":2,"user":{"login":"alice"},"state":"APPROVED"}]
+[{"id":3,"user":{"login":"approver[bot]"},"state":"DISMISSED"},{"id":4,"user":{"login":"approver[bot]"},"state":"APPROVED"}]'
+expect_output "approver-reviews: own approvals across pages" $'1\n4' "$reviews" approver-reviews "approver[bot]"
+expect_output "approver-reviews: no reviews" "" "" approver-reviews "approver[bot]"
+expect "approver-reviews: malformed reviews" hold 'not json' approver-reviews "approver[bot]"
+
+printf 'ignore:\n- dependency-name: example.com/other\n' > "$tmp/missing.yml"
+printf 'ignore:\n  - dependency-name: "google.golang.org/grpc"\n' > "$tmp/ignored.yml"
+expect "replaced-ignored: replaced module ignored" pass "" replaced-ignored "$tmp/replace.mod" "$tmp/ignored.yml"
+expect "replaced-ignored: replaced module not ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/missing.yml"
+expect "replaced-ignored: no replaces" pass "" replaced-ignored "$tmp/base.mod" "$tmp/missing.yml"
 
 expect "unlinked: no allowed module linked" pass $'github.com/stretchr/testify\ngithub.com/onsi/gomega/v2' unlinked
 expect "unlinked: empty module list" hold "" unlinked

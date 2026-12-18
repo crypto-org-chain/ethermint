@@ -29,7 +29,7 @@ jobs:
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
-          app-id: "${{ secrets.APP_ID }}"
+          client-id: "${{ secrets.APP_CLIENT_ID }}"
           private-key: "${{ secrets.APP_PRIVATE_KEY }}"
           permission-contents: write
           permission-pull-requests: write
@@ -55,7 +55,14 @@ jobs:
             if gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$number/update-branch" \
               -f expected_head_sha="$head" --silent; then
               echo "updated #$number"
+              continue
+            fi
+            # Dependabot does not rebase a branch another account pushed to, so a conflicting PR
+            # would stay armed and never merge; disarmed, it shows as an ordinary conflicting PR.
+            mergeable=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json mergeable --jq .mergeable || true)
+            if [ "$mergeable" = CONFLICTING ] && gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --disable-auto; then
+              echo "::warning::#$number conflicts with develop, so auto-merge is off; comment '@dependabot recreate' on it"
             else
-              echo "::warning::could not update #$number; it may conflict with develop"
+              echo "::warning::could not update #$number (mergeable: ${mergeable:-unknown})"
             fi
           done <<< "$prs"

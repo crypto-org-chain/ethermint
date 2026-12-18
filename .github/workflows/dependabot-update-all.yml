@@ -1,7 +1,7 @@
 name: Dependabot
-# Setup: APPROVER_APP_ID and APPROVER_APP_PRIVATE_KEY as Dependabot secrets only (an App with
-# contents and pull-requests write that may dismiss reviews); APP_ID and APP_PRIVATE_KEY (contents,
-# pull-requests and workflows write) in Dependabot secrets and in the develop-only
+# Setup: APPROVER_CLIENT_ID and APPROVER_PRIVATE_KEY as Dependabot secrets only (an App with
+# contents and pull-requests write that may dismiss reviews); APP_CLIENT_ID and APP_PRIVATE_KEY
+# (contents, pull-requests and workflows write) in Dependabot secrets and in the develop-only
 # dependabot-update-branch environment, and not as repository Actions secrets, which any writer's
 # branch workflow can read; "Allow auto-merge" on; "Check dependabot scripts" required; the develop
 # ruleset dismisses stale approvals on push, since a writer's push to an armed PR runs no disarm.
@@ -51,7 +51,8 @@ jobs:
     steps:
       - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         id: meta
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout-base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
@@ -79,10 +80,7 @@ jobs:
       files: ${{ steps.commit.outputs.files }}
       in-scope: ${{ steps.scope.outputs.in-scope }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
+      - *checkout-base
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -91,25 +89,18 @@ jobs:
           nix_path: nixpkgs=channel:nixos-26.11
           extra_nix_config: |
             access-tokens = github.com=${{ github.token }}
+      # Pull only: Dependabot runs get no cachix token, so nothing is pushed.
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18
+        with:
+          name: crypto-ethermint
       # From Dependabot's commit message, not the PR title, which a writer can edit. No -u, so other
       # modules rise only to the minimums the PR's dependencies require.
       - name: Update Go modules
         env:
           DEPENDENCIES_JSON: ${{ needs.metadata.outputs.updated-dependencies-json }}
         run: |
-          jq -r '.[] | "\(.dependencyName) \(.newVersion)"' <<< "$DEPENDENCIES_JSON" > "$RUNNER_TEMP/deps"
-          targets=()
-          while read -r name version; do
-            if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9./_~-]*$ && "$version" =~ ^[0-9A-Za-z.+-]+$ ]]; then
-              echo "unexpected dependency '$name' or version '$version'" >&2
-              exit 1
-            fi
-            targets+=("$name@v$version")
-          done < "$RUNNER_TEMP/deps"
-          if [ "${#targets[@]}" = 0 ]; then
-            echo "no dependencies in the PR metadata" >&2
-            exit 1
-          fi
+          scripts/dependabot/check.sh go-get-targets <<< "$DEPENDENCIES_JSON" > "$RUNNER_TEMP/targets"
+          mapfile -t targets < "$RUNNER_TEMP/targets"
           go get "${targets[@]}"
           go mod tidy
       - name: Update gomod2nix.toml
@@ -129,7 +120,7 @@ jobs:
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
-          app-id: "${{ secrets.APP_ID }}"
+          client-id: "${{ secrets.APP_CLIENT_ID }}"
           private-key: "${{ secrets.APP_PRIVATE_KEY }}"
           permission-contents: write
       # Branch rules require verified signatures: commits created through the API
@@ -148,19 +139,7 @@ jobs:
           echo "files=$files" >> "$GITHUB_OUTPUT"
           git fetch --no-tags --depth=1 origin "$HEAD_SHA"
           tmp=$(mktemp -d)
-          : > "$tmp/additions.jsonl"
-          : > "$tmp/deletions.jsonl"
-          # Of the files changed here, only those whose content differs from the PR head.
-          git diff --cached --name-only -z --no-renames |
-            xargs -0 -r git diff --cached --name-status -z --no-renames "$HEAD_SHA" -- |
-            while IFS= read -r -d '' status && IFS= read -r -d '' f; do
-              if [ "$status" = D ]; then
-                jq -nc --arg path "$f" '{path: $path}' >> "$tmp/deletions.jsonl"
-                continue
-              fi
-              base64 < "$f" | tr -d '\n' > "$tmp/content"
-              jq -nc --arg path "$f" --rawfile contents "$tmp/content" '{path: $path, contents: $contents}' >> "$tmp/additions.jsonl"
-            done
+          scripts/dependabot/check.sh file-changes "$HEAD_SHA" "$tmp"
           if [ ! -s "$tmp/additions.jsonl" ] && [ ! -s "$tmp/deletions.jsonl" ]; then
             echo "PR head already matches the update"
             echo "oid=$HEAD_SHA" >> "$GITHUB_OUTPUT"
@@ -193,14 +172,19 @@ jobs:
     needs: metadata
     if: ${{ !cancelled() && needs.metadata.result != 'skipped' }}
     steps:
-      - name: Generate Token
+      # A separate App from update-all's, so the PR is approved by someone other than the App
+      # that pushed to it. Keep its key in Dependabot secrets only, or any writer's PR workflow
+      # could approve itself.
+      - &approver-token
+        name: Generate Token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
-          app-id: "${{ secrets.APPROVER_APP_ID }}"
-          private-key: "${{ secrets.APPROVER_APP_PRIVATE_KEY }}"
+          client-id: "${{ secrets.APPROVER_CLIENT_ID }}"
+          private-key: "${{ secrets.APPROVER_PRIVATE_KEY }}"
           permission-contents: write
           permission-pull-requests: write
+      - *checkout-base
       # Only the approver App's own auto-merge and approvals: a human's stay.
       - name: Disable auto-merge and dismiss approvals
         env:
@@ -223,7 +207,7 @@ jobs:
             retry gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --disable-auto
           fi
           reviews=$(retry gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" |
-            jq -rs --arg me "${APPROVER}[bot]" 'add[] | select(.user.login == $me and .state == "APPROVED") | .id')
+            scripts/dependabot/check.sh approver-reviews "${APPROVER}[bot]")
           for id in $reviews; do
             retry gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews/$id/dismissals" \
               -f event=DISMISS -f message="Dependabot pushed again; the checks run again" --silent
@@ -240,21 +224,8 @@ jobs:
       needs.update-all.result == 'success' &&
       needs.update-all.outputs.in-scope == 'true'
     steps:
-      # A separate App from update-all's, so the PR is approved by someone other than the App
-      # that pushed to it. Keep its key in Dependabot secrets only, or any writer's PR workflow
-      # could approve itself.
-      - name: Generate Token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app-token
-        with:
-          app-id: "${{ secrets.APPROVER_APP_ID }}"
-          private-key: "${{ secrets.APPROVER_APP_PRIVATE_KEY }}"
-          permission-contents: write
-          permission-pull-requests: write
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
+      - *approver-token
+      - *checkout-base
       # Checks the PR's content, not its commits, whose authors the API can forge. An App token,
       # not GITHUB_TOKEN, so the merge triggers the push workflows on develop.
       - name: Approve and enable auto-merge

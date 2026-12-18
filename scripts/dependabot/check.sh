@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks that decide whether a Dependabot PR may merge without human review.
-# Every subcommand fails on error, and each check exits 0 only when it passes.
+# The Dependabot workflows' logic, here so check_test.sh covers it: what an update builds and
+# whether it may merge without human review. Every subcommand fails on error, and each check
+# exits 0 only when it passes.
 set -euo pipefail
 
 # Only modules no non-test package links (the unlinked subcommand checks this in CI): anything the
@@ -13,10 +14,14 @@ AUTO_MERGE_MODULES=(
 usage() {
   cat >&2 <<'EOF'
 usage: check.sh module NAME
+       check.sh go-get-targets < UPDATED_DEPENDENCIES_JSON
        check.sh staged-files < GIT_DIFF_RAW_Z
+       check.sh file-changes HEAD_SHA OUT_DIR
        check.sh go-mod-scope NAME OLD_GO_MOD NEW_GO_MOD
        check.sh go-files EXPECTED_JSON < COMPARE_JSON
+       check.sh approver-reviews LOGIN < REVIEW_PAGES_JSON
        check.sh unlinked < LINKED_MODULES
+       check.sh replaced-ignored GO_MOD DEPENDABOT_YML
 EOF
   exit 2
 }
@@ -31,6 +36,25 @@ module() {
   return 1
 }
 
+# Prints a `go get` argument per dependency in fetch-metadata's updated-dependencies-json (stdin),
+# refusing anything that is not a plain module path and version.
+go-get-targets() {
+  local deps name version n=0
+  deps=$(jq -r '.[] | "\(.dependencyName) \(.newVersion)"')
+  while read -r name version; do
+    if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9./_~-]*$ && "$version" =~ ^[0-9A-Za-z.+-]+$ ]]; then
+      echo "unexpected dependency '$name' or version '$version'" >&2
+      return 1
+    fi
+    echo "$name@v$version"
+    n=$((n + 1))
+  done <<< "$deps"
+  if [ "$n" = 0 ]; then
+    echo "no dependencies in the PR metadata" >&2
+    return 1
+  fi
+}
+
 # Maps each path in `git diff --cached --raw -z --no-renames --no-abbrev` (stdin) to its new blob,
 # "" when deleted.
 staged-files() {
@@ -38,7 +62,27 @@ staged-files() {
     {key: .[$i + 1], value: (.[$i] | split(" ")[3] | if test("^0+$") then "" else . end)}] | from_entries'
 }
 
-# The new go.mod differs from the old one only in NAME's require line.
+# Writes the createCommitOnBranch file changes for the staged files whose content differs from
+# HEAD_SHA, which must be fetched: OUT_DIR/additions.jsonl and OUT_DIR/deletions.jsonl.
+file-changes() {
+  local status f
+  : > "$2/additions.jsonl"
+  : > "$2/deletions.jsonl"
+  git diff --cached --name-only -z --no-renames |
+    xargs -0 -r git diff --cached --name-status -z --no-renames "$1" -- |
+    while IFS= read -r -d '' status && IFS= read -r -d '' f; do
+      if [ "$status" = D ]; then
+        jq -nc --arg path "$f" '{path: $path}' >> "$2/deletions.jsonl"
+        continue
+      fi
+      base64 < "$f" | tr -d '\n' > "$2/content"
+      jq -nc --arg path "$f" --rawfile contents "$2/content" '{path: $path, contents: $contents}' >> "$2/additions.jsonl"
+    done
+  rm -f "$2/content"
+}
+
+# The new go.mod differs from the old one only in NAME's require line, which rises by a patch
+# release, so a downgrade or a non-patch bump waits for a human whatever the PR metadata says.
 go-mod-scope() {
   local old new
   old=$(go mod edit -json "$2")
@@ -46,8 +90,12 @@ go-mod-scope() {
   # Through stdin, not argv, which caps one argument at 128 KiB.
   printf '%s\n%s\n' "$old" "$new" | jq -es --arg name "$1" '
     def others: del(.Require[]? | select(.Path == $name));
-    (.[0] | others) == (.[1] | others)' > /dev/null || {
-    echo "$3 changes more than $1" >&2
+    def version: [.Require[]? | select(.Path == $name) | .Version] |
+      if length == 1 then .[0] | capture("^v(?<x>[0-9]+)\\.(?<y>[0-9]+)\\.(?<z>[0-9]+)$") | map_values(tonumber)
+      else error("not one require line") end;
+    (.[0] | version) as $old | (.[1] | version) as $new |
+      (.[0] | others) == (.[1] | others) and $old.x == $new.x and $old.y == $new.y and $new.z > $old.z' > /dev/null || {
+    echo "$3 changes more than a patch bump of $1" >&2
     return 1
   }
 }
@@ -63,6 +111,11 @@ go-files() {
     echo "files update-all did not build: $unexpected" >&2
     return 1
   fi
+}
+
+# IDs of LOGIN's approvals in `gh api --paginate .../reviews` output (stdin, one array per page).
+approver-reviews() {
+  jq -rs --arg me "$1" 'add // [] | .[] | select(.user.login == $me and .state == "APPROVED") | .id'
 }
 
 # No module that may auto-merge is in the list of linked module paths (stdin, one per line).
@@ -82,12 +135,23 @@ unlinked() {
   fi
 }
 
+# Dependabot ignores every replaced module: bumping its require line changes nothing that builds.
+replaced-ignored() {
+  local replaced ignored missing
+  replaced=$(go mod edit -json "$1" | jq -r '.Replace[]?.Old.Path' | sort -u)
+  ignored=$(sed -nE 's/^[[:space:]]*-[[:space:]]+dependency-name:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$2")
+  missing=$(comm -23 <(printf '%s\n' "$replaced") <(sort -u <<< "$ignored") | grep -v '^$' || true)
+  if [ -n "$missing" ]; then
+    echo "add to the gomod ignore list in $2: $missing" >&2
+    return 1
+  fi
+}
+
 case "${1:-}" in
-  module) [ $# = 2 ] || usage ;;
-  staged-files) [ $# = 1 ] || usage ;;
+  module | go-files | approver-reviews) [ $# = 2 ] || usage ;;
+  go-get-targets | staged-files | unlinked) [ $# = 1 ] || usage ;;
+  file-changes | replaced-ignored) [ $# = 3 ] || usage ;;
   go-mod-scope) [ $# = 4 ] || usage ;;
-  go-files) [ $# = 2 ] || usage ;;
-  unlinked) [ $# = 1 ] || usage ;;
   *) usage ;;
 esac
 "$@"
