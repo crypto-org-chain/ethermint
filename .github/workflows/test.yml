@@ -12,21 +12,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  cleanup-runs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: rokroskar/workflow-run-cleanup-action@master
-        env:
-          GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
-    if: "!startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main'"
-
   test-unit-cover:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          check-latest: true
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6.1.2
         with:
@@ -35,13 +24,17 @@ jobs:
             **/**.go
             go.mod
             go.sum
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+        if: env.GIT_DIFF
       - name: Test and Create Coverage Report
         run: |
           make test-unit-cover
         if: env.GIT_DIFF
       - uses: codecov/codecov-action@v7
         with:
-          file: ./coverage.txt
+          files: ./coverage.txt
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
         if: env.GIT_DIFF
@@ -50,10 +43,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          check-latest: true
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6.1.2
         id: git_diff
@@ -62,6 +51,10 @@ jobs:
             **/**.go
             go.mod
             go.sum
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+        if: env.GIT_DIFF
       - name: test-importer
         run: |
           make test-import
@@ -71,10 +64,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          check-latest: true
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6.1.2
         with:
@@ -83,6 +72,10 @@ jobs:
             **/**.go
             go.mod
             go.sum
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+        if: env.GIT_DIFF
       - name: Test rpc endpoint
         run: |
           make test-rpc
@@ -98,16 +91,6 @@ jobs:
       TESTS_TO_RUN: ${{ matrix.tests }}
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
-        with:
-          nix_path: nixpkgs=channel:nixos-25.11
-          extra_nix_config: |
-            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
-            max-jobs = auto
-      - uses: cachix/cachix-action@v18
-        with:
-          name: crypto-ethermint
-          signingKey: "${{ secrets.CACHIX_SIGNING_KEY }}"
       - uses: technote-space/get-diff-action@v6.1.2
         with:
           PATTERNS: |
@@ -115,7 +98,22 @@ jobs:
             **/**.go
             go.mod
             go.sum
+            gomod2nix.toml
+            nix/**
+            scripts/**
             tests/integration_tests/**
+      - uses: cachix/install-nix-action@v32
+        with:
+          nix_path: nixpkgs=channel:nixos-25.11
+          extra_nix_config: |
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+            max-jobs = auto
+        if: env.GIT_DIFF
+      - uses: cachix/cachix-action@v18
+        with:
+          name: crypto-ethermint
+          signingKey: "${{ secrets.CACHIX_SIGNING_KEY }}"
+        if: env.GIT_DIFF
       - name: Run integration tests
         run: make run-integration-tests
         if: env.GIT_DIFF
@@ -155,10 +153,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          check-latest: true
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6.1.2
         with:
@@ -166,6 +160,10 @@ jobs:
             **/**.go
             go.mod
             go.sum
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+        if: env.GIT_DIFF
       - name: Test simulation nondeterminism
         run: |
           make test-sim-nondeterminism
@@ -175,10 +173,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          check-latest: true
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6.1.2
         with:
@@ -186,6 +180,10 @@ jobs:
             **/**.go
             go.mod
             go.sum
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+        if: env.GIT_DIFF
       - name: Test simulation with random genesis
         run: |
           make test-sim-random-genesis-fast
@@ -195,10 +193,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          check-latest: true
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6.1.2
         with:
@@ -206,6 +200,10 @@ jobs:
             **/**.go
             go.mod
             go.sum
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+        if: env.GIT_DIFF
       - name: Simulation of import and export genesis
         run: |
           make test-sim-import-export
@@ -215,10 +213,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          check-latest: true
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6.1.2
         with:
@@ -226,6 +220,10 @@ jobs:
             **/**.go
             go.mod
             go.sum
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+        if: env.GIT_DIFF
       - name: Test simulation after import
         run: |
           make test-sim-after-import
