@@ -36,6 +36,8 @@ gomod named.mod 1.26.11 "github.com/spf13/cast v1.10.1" "google.golang.org/grpc 
 gomod transitive.mod 1.26.11 "github.com/spf13/cast v1.10.1" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.41.0 // indirect"
 gomod added.mod 1.26.11 "github.com/spf13/cast v1.10.1" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.40.0 // indirect" "golang.org/x/sys v0.30.0 // indirect"
 gomod go-bump.mod 1.27 "github.com/spf13/cast v1.10.1" "google.golang.org/grpc v1.86.0" "golang.org/x/net v0.40.0 // indirect"
+cp "$tmp/named.mod" "$tmp/toolchain.mod"
+echo 'toolchain go1.26.12' >> "$tmp/toolchain.mod"
 cp "$tmp/named.mod" "$tmp/replace.mod"
 echo 'replace google.golang.org/grpc => example.com/grpc v1.0.0' >> "$tmp/replace.mod"
 
@@ -87,6 +89,7 @@ expect "go-mod-scope: no change" pass "" go-mod-scope github.com/spf13/cast "$tm
 expect "go-mod-scope: transitive bump" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/transitive.mod"
 expect "go-mod-scope: new requirement" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/added.mod"
 expect "go-mod-scope: go directive bump" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/go-bump.mod"
+expect "go-mod-scope: new toolchain" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/toolchain.mod"
 expect "go-mod-scope: new replace" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/replace.mod"
 expect "go-mod-scope: unreadable go.mod" hold "" go-mod-scope github.com/spf13/cast "$tmp/base.mod" "$tmp/missing.mod"
 
@@ -94,6 +97,7 @@ expect "go-files: built blobs" pass '{"files":[{"filename":"go.mod","status":"mo
 expect "go-files: different blob" hold '{"files":[{"filename":"go.mod","status":"modified","sha":"evil"}]}' go-files "$built"
 expect "go-files: extra file" hold '{"files":[{"filename":"main.go","status":"modified","sha":"ccc"}]}' go-files "$built"
 expect "go-files: file kept that update-all deleted" hold '{"files":[{"filename":"gone.txt","status":"modified","sha":"old"}]}' go-files "$built"
+expect "go-files: file removed that update-all kept" hold '{"files":[{"filename":"go.sum","status":"removed","sha":"bbb"}]}' go-files "$built"
 expect "go-files: rename" hold '{"files":[{"filename":"go.mod","previous_filename":"x.mod","status":"renamed","sha":"aaa"}]}' go-files "$built"
 expect "go-files: malformed compare" hold 'not json' go-files "$built"
 

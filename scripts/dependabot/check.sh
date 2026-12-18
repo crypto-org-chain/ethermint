@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that decide whether a Dependabot PR may merge without human review.
-# Every subcommand exits 0 only when its check passes, so any error holds the PR or fails CI.
+# Checks exit 0 only when they pass, so any error holds the PR or fails CI; staged-files only maps.
 set -euo pipefail
 
 # Only modules no non-test package links (the unlinked subcommand checks this in CI): anything the

@@ -2,7 +2,8 @@ name: Dependabot
 # Setup: APPROVER_APP_ID and APPROVER_APP_PRIVATE_KEY as Dependabot secrets only (an App with
 # contents and pull-requests write that may dismiss reviews); APP_ID and APP_PRIVATE_KEY (contents,
 # pull-requests and workflows write) in Dependabot secrets and in the develop-only
-# dependabot-update-branch environment; "Allow auto-merge" on; "Check dependabot scripts" required;
+# dependabot-update-branch environment, with the repository Actions secrets of those names removed;
+# "Allow auto-merge" on; "Check dependabot scripts" required;
 # the develop ruleset dismisses stale approvals on push, since a writer's push to an armed PR runs
 # no disarm. If a disarm job fails, disable auto-merge and dismiss the App's approval by hand.
 # No `reopened`: Dependabot reopening a PR runs on a branch tip it did not push.
@@ -20,6 +21,11 @@ permissions:
 concurrency:
   group: dependabot-${{ github.event.pull_request.number }}-${{ github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]' }}
   cancel-in-progress: false
+
+# The default shell has no pipefail, which would let a failed git or API call pass.
+defaults:
+  run:
+    shell: bash
 
 # Jobs that check out code use base.sha, never the PR, so only scripts already on develop run with a token.
 jobs:
@@ -42,9 +48,6 @@ jobs:
       dependency-names: ${{ steps.meta.outputs.dependency-names }}
       updated-dependencies-json: ${{ steps.meta.outputs.updated-dependencies-json }}
       auto-merge: ${{ steps.policy.outputs.auto-merge }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         id: meta
@@ -75,10 +78,6 @@ jobs:
       oid: ${{ steps.commit.outputs.oid }}
       files: ${{ steps.commit.outputs.files }}
       in-scope: ${{ steps.scope.outputs.in-scope }}
-    # The default shell has no pipefail, which would let a failed git or API call pass.
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,7 +91,7 @@ jobs:
           nix_path: nixpkgs=channel:nixos-26.11
           extra_nix_config: |
             access-tokens = github.com=${{ github.token }}
-      # From Dependabot's signed commit message: a writer can edit the PR title. No -u, so other
+      # From Dependabot's commit message, not the PR title, which a writer can edit. No -u, so other
       # modules rise only to the minimums the PR's dependencies require.
       - name: Update Go modules
         env:
@@ -125,7 +124,7 @@ jobs:
           in_scope=true
           scripts/dependabot/check.sh go-mod-scope "$NAME" "$RUNNER_TEMP/old.mod" go.mod || in_scope=false
           echo "in-scope=$in_scope" >> "$GITHUB_OUTPUT"
-      # Created last, so no earlier step runs while the token exists.
+      # Created after the go and nix steps, so none of them runs while the token exists.
       - name: Generate Token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
@@ -193,9 +192,6 @@ jobs:
     timeout-minutes: 10
     needs: metadata
     if: ${{ !cancelled() && needs.metadata.result != 'skipped' }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - name: Generate Token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -243,9 +239,6 @@ jobs:
       needs.metadata.outputs.auto-merge == 'true' &&
       needs.update-all.result == 'success' &&
       needs.update-all.outputs.in-scope == 'true'
-    defaults:
-      run:
-        shell: bash
     steps:
       # A separate App from update-all's, so the PR is approved by someone other than the App
       # that pushed to it. Keep its key in Dependabot secrets only, or any writer's PR workflow

@@ -11,6 +11,10 @@ concurrency:
   group: dependabot-update-branch
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   update-branch:
     runs-on: ubuntu-latest
@@ -18,9 +22,6 @@ jobs:
     # Its secrets must be limited to develop in the environment's deployment branches, so a
     # writer's branch workflow cannot read the App key.
     environment: dependabot-update-branch
-    defaults:
-      run:
-        shell: bash
     steps:
       # An App token, not GITHUB_TOKEN, so the merge commit triggers the required checks.
       - name: Generate Token
