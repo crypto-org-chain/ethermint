@@ -48,7 +48,7 @@ Always required:
 - **`Address() common.Address`** – Contract address (used by Ethermint's keeper when registering).
 - **`RequiredGas(input []byte) uint64`** – Gas cost for the given input (charged before `Run`).
 
-**Fork behaviour since go-ethereum v1.17** (crypto-org-chain/go-ethereum on top of v1.17.10):
+**Fork behaviour since go-ethereum v1.17** (crypto-org-chain/go-ethereum on top of v1.17.11):
 
 - `contract.Gas` is a `vm.GasBudget`, not a `uint64`, and `Contract.UseGas` / `RefundGas` were removed. To charge extra gas inside `Run`, use `contract.Gas.ChargeExecution(cost)` and return `vm.ErrOutOfGas` when it reports `false`; read the remaining gas from `contract.Gas.ExecutionGas`.
 - `readonly` is now `true` for a plain `CALL` made from within a static context (e.g. a `STATICCALL` frame), not only for `STATICCALL`/`DELEGATECALL`/`CALLCODE`. Stateful precompiles must reject writes when `readonly` is set.
