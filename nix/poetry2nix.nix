@@ -1,7 +1,5 @@
 { sources, bootstrapPkgs }:
-# poetry2nix patched to evaluate on the pinned nixpkgs.
-# The riscv64 entry is missing from its vendored pep599.nix: some Python packages
-# now ship riscv64 wheels, which this older poetry2nix cannot evaluate.
+# Vendored poetry2nix patched to evaluate on the pinned nixpkgs; each patch notes why.
 final: prev:
 let
   patched = bootstrapPkgs.applyPatches {
