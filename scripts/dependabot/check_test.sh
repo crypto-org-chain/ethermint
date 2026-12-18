@@ -194,6 +194,27 @@ dependabot_yml versions '- package-ecosystem: gomod
   ignore:
   - dependency-name: google.golang.org/grpc
     versions: [">= 2"]'
+dependabot_yml branch '- package-ecosystem: gomod
+  directory: /
+- package-ecosystem: gomod
+  directory: /
+  target-branch: release
+  ignore:
+  - dependency-name: google.golang.org/grpc'
+dependabot_yml string-directories '- package-ecosystem: gomod
+  directories: /tools
+  ignore:
+  - dependency-name: google.golang.org/grpc'
+cat "$tmp/missing.yml" - > "$tmp/documents.yml" <<'EOF2'
+---
+updates:
+- package-ecosystem: gomod
+  directory: /
+  ignore:
+  - dependency-name: google.golang.org/grpc
+EOF2
+dependabot_yml malformed '- package-ecosystem: gomod
+  ignore: [dependency-name: google.golang.org/grpc'
 expect "replaced-ignored: replaced module ignored" pass "" replaced-ignored "$tmp/replace.mod" "$tmp/ignored.yml"
 expect "replaced-ignored: ignored with directories" pass "" replaced-ignored "$tmp/replace.mod" "$tmp/directories.yml"
 expect "replaced-ignored: replaced module not ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/missing.yml"
@@ -202,7 +223,10 @@ expect "replaced-ignored: ignored for another directory" hold "" replaced-ignore
 expect "replaced-ignored: allowed, not ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/allow.yml"
 expect "replaced-ignored: only some update types ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/update-types.yml"
 expect "replaced-ignored: only some versions ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/versions.yml"
-expect "replaced-ignored: malformed yaml" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/replace.mod"
+expect "replaced-ignored: ignored for another branch" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/branch.yml"
+expect "replaced-ignored: directories as a string" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/string-directories.yml"
+expect "replaced-ignored: ignored in a second document" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/documents.yml"
+expect "replaced-ignored: malformed yaml" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/malformed.yml"
 expect "replaced-ignored: no replaces" pass "" replaced-ignored "$tmp/base.mod" "$tmp/missing.yml"
 
 expect "unlinked: no allowed module linked" pass $'github.com/stretchr/testify\ngithub.com/onsi/gomega/v2' unlinked

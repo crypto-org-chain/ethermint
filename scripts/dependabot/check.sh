@@ -124,12 +124,15 @@ unlinked() {
   fi
 }
 
-# The root gomod entry ignores every update of each replaced module (one way: it may ignore more).
+# The root gomod entry for the default branch ignores every update of each replaced module (one
+# way: it may ignore more). Needs mikefarah yq v4.
 replaced-ignored() {
   local replaced ignored missing
   replaced=$(go mod edit -json "$1" | jq -r '.Replace[]?.Old.Path' | sort -u)
-  ignored=$(yq -o=json . "$2" | jq -r '.updates[]
-    | select(.["package-ecosystem"] == "gomod" and (.directory == "/" or (.directories // [] | index("/"))))
+  ignored=$(yq -o=json . "$2" | jq -rs 'if length == 1 then .[0] else error("expected one YAML document") end
+    | .updates | arrays[]
+    | select(.["package-ecosystem"] == "gomod" and (has("target-branch") | not)
+      and (.directory == "/" or any((.directories // [])[]?; . == "/")))
     | .ignore[]? | select(has("versions") or has("update-types") | not) | .["dependency-name"]')
   missing=$(comm -23 <(printf '%s\n' "$replaced") <(sort -u <<< "$ignored") | grep -v '^$' || true)
   if [ -n "$missing" ]; then
