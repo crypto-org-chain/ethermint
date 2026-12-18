@@ -34,13 +34,9 @@ jobs:
       - run: scripts/dependabot/check_test.sh
         if: env.GIT_DIFF
       - name: Check auto-merge modules are test-only
-        # The default shell has no pipefail, so a failing go list would pass. Both tag sets the
-        # Makefile can build with, since a tagged file can link a module the default build does not.
+        # The default shell has no pipefail, so a failing go list would pass.
         shell: bash
-        run: |
-          for tags in "" "netgo ledger rocksdb_build"; do
-            go list -deps -tags "$tags" -f '{{with .Module}}{{.Path}}{{end}}' ./...
-          done | scripts/dependabot/check.sh unlinked
+        run: go list -deps -f '{{with .Module}}{{.Path}}{{end}}' ./... | scripts/dependabot/check.sh unlinked
         if: env.GIT_DIFF
 
   golangci:

@@ -11,6 +11,7 @@ concurrency:
   group: dependabot-update-branch
   cancel-in-progress: true
 
+# The default shell has no pipefail, which would let a failed git or API call pass.
 defaults:
   run:
     shell: bash
