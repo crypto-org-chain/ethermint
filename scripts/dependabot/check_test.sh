@@ -154,18 +154,55 @@ expect "go-files: file removed that update-all kept" hold '{"files":[{"filename"
 expect "go-files: rename" hold '{"files":[{"filename":"go.mod","previous_filename":"x.mod","status":"renamed","sha":"aaa"}]}' go-files "$built"
 expect "go-files: malformed compare" hold 'not json' go-files "$built"
 
-printf -- '- package-ecosystem: gomod\n  ignore:\n  - dependency-name: example.com/other\n' > "$tmp/missing.yml"
-printf -- '- package-ecosystem: "gomod"\n  ignore:\n  - dependency-name: "google.golang.org/grpc"\n' > "$tmp/ignored.yml"
-printf -- '- package-ecosystem: docker\n  ignore:\n  - dependency-name: google.golang.org/grpc\n- package-ecosystem: gomod\n' > "$tmp/other.yml"
+dependabot_yml() { printf 'version: 2\nupdates:\n%s\n' "$2" > "$tmp/$1.yml"; }
+dependabot_yml missing '- package-ecosystem: gomod
+  directory: /
+  ignore:
+  - dependency-name: example.com/other'
+dependabot_yml ignored "- package-ecosystem: 'gomod'
+  directory: \"/\"
+  ignore:
+  - dependency-name: example.com/other
+  # replaced
+  - dependency-name: \"google.golang.org/grpc\""
+dependabot_yml other '- package-ecosystem: docker
+  directory: /
+  ignore:
+  - dependency-name: google.golang.org/grpc
+- package-ecosystem: gomod
+  directory: /'
+dependabot_yml subdirectory '- package-ecosystem: gomod
+  directory: /
+- package-ecosystem: gomod
+  directory: /tools
+  ignore:
+  - dependency-name: google.golang.org/grpc'
+dependabot_yml directories '- package-ecosystem: gomod
+  directories: [/tools, /]
+  ignore: [{dependency-name: google.golang.org/grpc}]'
+dependabot_yml allow '- package-ecosystem: gomod
+  directory: /
+  allow:
+  - dependency-name: google.golang.org/grpc'
+dependabot_yml update-types '- package-ecosystem: gomod
+  directory: /
+  ignore:
+  - update-types: [version-update:semver-major]
+    dependency-name: google.golang.org/grpc'
+dependabot_yml versions '- package-ecosystem: gomod
+  directory: /
+  ignore:
+  - dependency-name: google.golang.org/grpc
+    versions: [">= 2"]'
 expect "replaced-ignored: replaced module ignored" pass "" replaced-ignored "$tmp/replace.mod" "$tmp/ignored.yml"
+expect "replaced-ignored: ignored with directories" pass "" replaced-ignored "$tmp/replace.mod" "$tmp/directories.yml"
 expect "replaced-ignored: replaced module not ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/missing.yml"
 expect "replaced-ignored: ignored by another ecosystem" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/other.yml"
-printf -- '- package-ecosystem: gomod\n- directory: /\n  ignore:\n  - dependency-name: google.golang.org/grpc\n  package-ecosystem: docker\n' > "$tmp/order.yml"
-printf -- '- package-ecosystem: gomod\n  allow:\n  - dependency-name: google.golang.org/grpc\n' > "$tmp/allow.yml"
-printf -- '- package-ecosystem: gomod\n  ignore:\n  - dependency-name: google.golang.org/grpc\n    update-types: [version-update:semver-major]\n' > "$tmp/partial.yml"
-expect "replaced-ignored: ecosystem not the first key" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/order.yml"
+expect "replaced-ignored: ignored for another directory" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/subdirectory.yml"
 expect "replaced-ignored: allowed, not ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/allow.yml"
-expect "replaced-ignored: only some updates ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/partial.yml"
+expect "replaced-ignored: only some update types ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/update-types.yml"
+expect "replaced-ignored: only some versions ignored" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/versions.yml"
+expect "replaced-ignored: malformed yaml" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/replace.mod"
 expect "replaced-ignored: no replaces" pass "" replaced-ignored "$tmp/base.mod" "$tmp/missing.yml"
 
 expect "unlinked: no allowed module linked" pass $'github.com/stretchr/testify\ngithub.com/onsi/gomega/v2' unlinked
