@@ -2,9 +2,12 @@ package ante_test
 
 import (
 	"math/big"
+	"time"
 
+	"github.com/cosmos/cosmos-sdk/client"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/evmos/ethermint/ante/interfaces"
 	"github.com/evmos/ethermint/tests"
@@ -53,26 +56,41 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 	unprotectedTx.From = addr.Bytes()
 	err = unprotectedTx.Sign(ethtypes.HomesteadSigner{}, tests.NewSigner(privKey))
 	suite.Require().NoError(err)
-	tmTx, err := unprotectedTx.BuildTx(suite.clientCtx.TxConfig.NewTxBuilder(), evmtypes.DefaultEVMDenom)
-	suite.Require().NoError(err)
+
+	rewrap := func(malleate func(client.TxBuilder)) sdk.Tx {
+		builder := suite.clientCtx.TxConfig.NewTxBuilder()
+		_, err := unprotectedTx.BuildTx(builder, evmtypes.DefaultEVMDenom)
+		suite.Require().NoError(err)
+		malleate(builder)
+		return builder.GetTx()
+	}
+	tmTx := rewrap(func(client.TxBuilder) {})
+	// The Ethereum signature does not cover these body fields, so anyone can set them on a pending tx.
+	unorderedTx := rewrap(func(b client.TxBuilder) { b.SetUnordered(true) })
+	timeoutTx := rewrap(func(b client.TxBuilder) { b.SetTimeoutTimestamp(suite.ctx.BlockTime().Add(time.Hour)) })
 
 	testCases := []struct {
 		name                string
 		tx                  sdk.Tx
 		allowUnprotectedTxs bool
 		reCheckTx           bool
-		expPass             bool
+		expErr              string
+		expErrIs            error
 	}{
-		{"invalid transaction type", &invalidTx{}, false, false, false},
+		{"invalid transaction type", &invalidTx{}, false, false, "didn't implement interface protoTxProvider", errortypes.ErrUnknownRequest},
 		{
 			"invalid sender",
 			evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &addr, big.NewInt(10), 1000, big.NewInt(1), nil, nil, nil, nil),
 			true,
 			false,
-			false,
+			"sender address is missing",
+			errortypes.ErrInvalidRequest,
 		},
-		{"invalid, reject unprotected txs", tmTx, false, false, false},
-		{"successful, allow unprotected txs", tmTx, true, false, true},
+		{"invalid, reject unprotected txs", tmTx, false, false, "rejected unprotected Ethereum transaction", errortypes.ErrNotSupported},
+		{"successful, allow unprotected txs", tmTx, true, false, "", nil},
+		{"invalid, unordered body", unorderedTx, true, false, "Unordered should be false", errortypes.ErrInvalidRequest},
+		{"invalid, body timeout timestamp", timeoutTx, true, false, "TimeoutTimestamp should be nil", errortypes.ErrInvalidRequest},
+		{"successful, recheck skips body validation", unorderedTx, true, true, "", nil},
 	}
 
 	for _, tc := range testCases {
@@ -90,10 +108,11 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 
 			err := interfaces.ValidateEthBasic(suite.ctx.WithIsReCheckTx(tc.reCheckTx), tc.tx, &evmParams, baseFee)
 
-			if tc.expPass {
+			if tc.expErr == "" {
 				suite.Require().NoError(err)
 			} else {
-				suite.Require().Error(err)
+				suite.Require().ErrorContains(err, tc.expErr)
+				suite.Require().ErrorIs(err, tc.expErrIs)
 			}
 		})
 	}

@@ -3,9 +3,12 @@ package keeper_test
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +30,10 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/eth/tracers"
+	_ "github.com/ethereum/go-ethereum/eth/tracers/native"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/evmos/ethermint/evmd"
 	rpctypes "github.com/evmos/ethermint/rpc/types"
@@ -196,10 +202,31 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 func (suite *StateTransitionTestSuite) TestGetCoinbaseAddress() {
 	valOpAddr := tests.GenerateAddress()
 
+	// The validator is stored but the proposer's cons addr is only in the rotation lock.
+	proposeWithLockedKey := func(kind stakingtypes.ConsAddrLockType) func() {
+		return func() {
+			valConsAddr, _ := tests.NewAddrKey()
+			_, privkey := tests.NewAddrKey()
+			pkAny, err := codectypes.NewAnyWithValue(privkey.PubKey())
+			suite.Require().NoError(err)
+			valAddr := sdk.ValAddress(valOpAddr.Bytes())
+			suite.Require().NoError(suite.App.StakingKeeper.SetValidator(suite.Ctx, stakingtypes.Validator{
+				OperatorAddress: valAddr.String(),
+				ConsensusPubkey: pkAny,
+			}))
+			suite.Require().NoError(suite.App.StakingKeeper.SetRotationLockedConsAddr(suite.Ctx, valConsAddr.Bytes(), valAddr, kind))
+
+			header := suite.Ctx.BlockHeader()
+			header.ProposerAddress = valConsAddr.Bytes()
+			suite.Ctx = suite.Ctx.WithBlockHeader(header).WithConsensusParams(*testutil.DefaultConsensusParams)
+		}
+	}
+
 	testCases := []struct {
-		msg      string
-		malleate func()
-		expPass  bool
+		msg         string
+		malleate    func()
+		expPass     bool
+		expNotFound bool
 	}{
 		{
 			"validator not found",
@@ -208,6 +235,40 @@ func (suite *StateTransitionTestSuite) TestGetCoinbaseAddress() {
 				header.ProposerAddress = []byte{1}
 				suite.Ctx = suite.Ctx.WithBlockHeader(header).WithConsensusParams(*testutil.DefaultConsensusParams)
 			},
+			false,
+			true,
+		},
+		{
+			// A store or decode error must not be reported as a missing validator.
+			"unreadable validator record",
+			func() {
+				valConsAddr, _ := tests.NewAddrKey()
+				valAddr := sdk.ValAddress(valOpAddr.Bytes())
+				store := suite.Ctx.KVStore(suite.App.GetKey(stakingtypes.StoreKey))
+				store.Set(stakingtypes.GetValidatorByConsAddrKey(valConsAddr.Bytes()), valAddr)
+				store.Set(stakingtypes.GetValidatorKey(valAddr), []byte{0xff})
+				// The rotation-lock fallback must not mask the decode error.
+				suite.Require().NoError(suite.App.StakingKeeper.SetRotationLockedConsAddr(suite.Ctx, valConsAddr.Bytes(), valAddr, stakingtypes.ConsAddrLockPendingTo))
+
+				header := suite.Ctx.BlockHeader()
+				header.ProposerAddress = valConsAddr.Bytes()
+				suite.Ctx = suite.Ctx.WithBlockHeader(header).WithConsensusParams(*testutil.DefaultConsensusParams)
+			},
+			false,
+			false,
+		},
+		{
+			"unreadable rotation lock",
+			func() {
+				valConsAddr, _ := tests.NewAddrKey()
+				store := suite.Ctx.KVStore(suite.App.GetKey(stakingtypes.StoreKey))
+				store.Set(stakingtypes.GetRotationLockedConsAddrIndexKey(valConsAddr.Bytes()), []byte{0xff})
+
+				header := suite.Ctx.BlockHeader()
+				header.ProposerAddress = valConsAddr.Bytes()
+				suite.Ctx = suite.Ctx.WithBlockHeader(header).WithConsensusParams(*testutil.DefaultConsensusParams)
+			},
+			false,
 			false,
 		},
 		{
@@ -237,6 +298,20 @@ func (suite *StateTransitionTestSuite) TestGetCoinbaseAddress() {
 				suite.Require().NotEmpty(suite.Ctx.BlockHeader().ProposerAddress)
 			},
 			true,
+			false,
+		},
+		{
+			// A rotated-in key can propose before ApplyConsKeyRotations indexes it.
+			"rotated-in key not indexed yet",
+			proposeWithLockedKey(stakingtypes.ConsAddrLockPendingTo),
+			true,
+			false,
+		},
+		{
+			"rotated-out key",
+			proposeWithLockedKey(stakingtypes.ConsAddrLockRotatedFrom),
+			true,
+			false,
 		},
 	}
 
@@ -250,6 +325,7 @@ func (suite *StateTransitionTestSuite) TestGetCoinbaseAddress() {
 				suite.Require().Equal(valOpAddr, coinbase)
 			} else {
 				suite.Require().Error(err)
+				suite.Require().Equal(tc.expNotFound, errors.Is(err, stakingtypes.ErrNoValidatorFound))
 			}
 		})
 	}
@@ -368,7 +444,10 @@ func (suite *StateTransitionTestSuite) TestGetEthIntrinsicGas() {
 			suite.Require().NoError(err)
 
 			rules := ethCfg.Rules(big.NewInt(suite.Ctx.BlockHeight()), ethCfg.MergeNetsplitBlock != nil, uint64(suite.Ctx.BlockHeader().Time.Unix()))
-			gas, err := suite.App.EvmKeeper.GetEthIntrinsicGas(m, rules, tc.isContractCreation)
+			if tc.isContractCreation {
+				m.To = nil
+			}
+			gas, err := suite.App.EvmKeeper.GetEthIntrinsicGas(m, rules)
 			if tc.noError {
 				suite.Require().NoError(err)
 			} else {
@@ -452,6 +531,8 @@ func (suite *StateTransitionTestSuite) TestRefundGas() {
 		noError        bool
 		expGasRefund   uint64
 		malleate       func()
+		// core.Message prices are unsigned, so a negative price is passed separately.
+		gasPrice *big.Int
 	}{
 		{
 			name:           "leftoverGas more than tx gas limit",
@@ -482,19 +563,12 @@ func (suite *StateTransitionTestSuite) TestRefundGas() {
 			expGasRefund:   params.TxGas / params.RefundQuotient,
 		},
 		{
-			name:           "invalid Gas value in msg",
+			name:           "negative gas price",
 			leftoverGas:    0,
 			refundQuotient: params.RefundQuotient,
 			noError:        false,
-			expGasRefund:   params.TxGas,
-			malleate: func() {
-				m, err = suite.createContractGethMsg(
-					suite.StateDB().GetNonce(suite.Address),
-					ethtypes.LatestSignerForChainID(suite.App.EvmKeeper.ChainID()),
-					big.NewInt(-100),
-				)
-				suite.Require().NoError(err)
-			},
+			expGasRefund:   params.TxGas / params.RefundQuotient,
+			gasPrice:       big.NewInt(-100),
 		},
 	}
 
@@ -535,7 +609,11 @@ func (suite *StateTransitionTestSuite) TestRefundGas() {
 			refund := keeper.GasToRefund(vmdb.GetRefund(), gasUsed, tc.refundQuotient)
 			suite.Require().Equal(tc.expGasRefund, refund)
 
-			err = suite.App.EvmKeeper.RefundGas(suite.Ctx, m, refund, "aphoton")
+			if tc.gasPrice != nil {
+				err = suite.App.EvmKeeper.RefundGasWithPrice(suite.Ctx, m, refund, tc.gasPrice, "aphoton")
+			} else {
+				err = suite.App.EvmKeeper.RefundGas(suite.Ctx, m, refund, "aphoton")
+			}
 			if tc.noError {
 				suite.Require().NoError(err)
 			} else {
@@ -682,16 +760,15 @@ func (suite *StateTransitionTestSuite) TestApplyMessageWithConfig_DebugTraceFee(
 
 	to := common.BigToAddress(big.NewInt(1))
 	msg := &core.Message{
-		From:            suite.Address,
-		To:              &to,
-		Nonce:           suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address),
-		GasLimit:        gasLimit,
-		GasPrice:        gasFeeCap, // fee cap, not effective price
-		GasFeeCap:       gasFeeCap,
-		GasTipCap:       gasTipCap,
-		Value:           big.NewInt(0),
-		Data:            nil,
-		SkipNonceChecks: false,
+		From:      suite.Address,
+		To:        &to,
+		Nonce:     suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address),
+		GasLimit:  gasLimit,
+		GasPrice:  uint256.MustFromBig(gasFeeCap), // fee cap, not effective price
+		GasFeeCap: uint256.MustFromBig(gasFeeCap),
+		GasTipCap: uint256.MustFromBig(gasTipCap),
+		Value:     uint256.NewInt(0),
+		Data:      nil,
 	}
 
 	cfg, err := suite.App.EvmKeeper.EVMConfig(suite.Ctx, suite.App.EvmKeeper.ChainID(), common.Hash{})
@@ -940,6 +1017,56 @@ func (suite *StateTransitionTestSuite) TestSetCodeAuthorizationSurvivesPostHookF
 	suite.Require().Equal(common.Hash{}, storageValue, "posthook failure must still roll back ordinary EVM state")
 }
 
+func (suite *StateTransitionTestSuite) TestPrestateTracerSeesSetCodeAuthority() {
+	suite.SetupTest()
+
+	target := common.HexToAddress("0x00000000000000000000000000000000000c0ffe")
+	delegate := common.HexToAddress("0x000000000000000000000000000000000000dE1E")
+
+	run := func(tracerCfg string) (map[string]json.RawMessage, string) {
+		authorityKey, err := crypto.GenerateKey()
+		suite.Require().NoError(err)
+		authority := crypto.PubkeyToAddress(authorityKey.PublicKey)
+		suite.Require().NoError(suite.App.EvmKeeper.SetBalance(
+			suite.Ctx, authority, *uint256.NewInt(1_000_000), types.DefaultEVMDenom,
+		))
+
+		ethMsg := suite.buildSetCodeTx(target, authorityKey, delegate, 0, 100000)
+		msg, err := ethMsg.AsMessage(nil)
+		suite.Require().NoError(err)
+
+		cfg, err := suite.App.EvmKeeper.EVMConfig(suite.Ctx, suite.App.EvmKeeper.ChainID(), common.Hash{})
+		suite.Require().NoError(err)
+		cfg.TxConfig = suite.App.EvmKeeper.TxConfig(suite.Ctx, common.Hash{})
+		tracer, err := tracers.DefaultDirectory.New("prestateTracer", &tracers.Context{}, json.RawMessage(tracerCfg), cfg.ChainConfig)
+		suite.Require().NoError(err)
+		cfg.Tracer = tracer.Hooks
+
+		res, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, false)
+		suite.Require().NoError(err)
+		suite.Require().False(res.Failed(), res.VmError)
+
+		raw, err := tracer.GetResult()
+		suite.Require().NoError(err)
+		var out map[string]json.RawMessage
+		suite.Require().NoError(json.Unmarshal(raw, &out))
+		return out, strings.ToLower(authority.Hex())
+	}
+
+	prestate, authority := run(`{}`)
+	suite.Require().Contains(prestate, authority, "authority must appear in prestate")
+
+	diff, authority := run(`{"diffMode":true}`)
+	var post map[string]struct {
+		Nonce uint64        `json:"nonce"`
+		Code  hexutil.Bytes `json:"code"`
+	}
+	suite.Require().NoError(json.Unmarshal(diff["post"], &post))
+	suite.Require().Contains(post, authority, "authority must appear in diff post state")
+	suite.Require().Equal(uint64(1), post[authority].Nonce)
+	suite.Require().Equal(hexutil.Bytes(ethtypes.AddressToDelegation(delegate)), post[authority].Code)
+}
+
 func (suite *StateTransitionTestSuite) TestSetCodeAuthorizationNotCommittedOnCosmosLevelError() {
 	suite.SetupTest()
 	suite.App.EvmKeeper.SetHooks(keeper.NewMultiEvmHooks(&LogRecordHook{}))
@@ -980,7 +1107,8 @@ func (suite *StateTransitionTestSuite) TestSetCodeAuthorizationDurableCtxIgnored
 	cfg.DurableSetCodeAuthorizationCtx = &suite.Ctx
 
 	msgEth := suite.buildSetCodeTx(target, authorityKey, delegate, 0, 100000)
-	msg := msgEth.AsMessage(cfg.BaseFee)
+	msg, err := msgEth.AsMessage(cfg.BaseFee)
+	suite.Require().NoError(err)
 	res, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, false)
 	suite.Require().NoError(err)
 	suite.Require().False(res.Failed())
@@ -1034,7 +1162,8 @@ func (suite *StateTransitionTestSuite) TestSetCodeAuthorizationDurableReplayDoes
 	}
 
 	msgEth := suite.buildSetCodeTx(target, authorityKey, delegate, 0, 100000)
-	msg := msgEth.AsMessage(cfg.BaseFee)
+	msg, err := msgEth.AsMessage(cfg.BaseFee)
+	suite.Require().NoError(err)
 	res, err := suite.App.EvmKeeper.ApplyMessageWithConfig(tmpCtx, msg, cfg, true)
 	suite.Require().NoError(err)
 	suite.Require().False(res.Failed())
@@ -1160,6 +1289,46 @@ func (suite *StateTransitionTestSuite) TestSetCodeAuthorizationDrainCallRolledBa
 	suite.Require().Zero(suite.App.EvmKeeper.GetEVMDenomBalance(suite.Ctx, outer).Sign())
 }
 
+// The delegate's code runs BALANCE(probe); comparing gas across probes tells whether
+// the probe was warm. Gas limit stays low so the MinGasMultiplier floor doesn't mask
+// the cold/warm delta.
+func (suite *StateTransitionTestSuite) TestSetCodeDelegationTargetIsWarmed() {
+	delegate := common.HexToAddress("0x000000000000000000000000000000000000dE1E")
+	unrelated := common.HexToAddress("0x000000000000000000000000000000000000c01d")
+
+	gasUsedProbing := func(probeOf func(authority common.Address) common.Address) uint64 {
+		suite.SetupTest()
+
+		authorityKey, err := crypto.GenerateKey()
+		suite.Require().NoError(err)
+		authority := crypto.PubkeyToAddress(authorityKey.PublicKey)
+
+		vmdb := suite.StateDB()
+		vmdb.SetCode(delegate, balanceProbeCode(probeOf(authority)), 0)
+		suite.Require().NoError(vmdb.Commit())
+
+		auth := suite.signSetCodeAuthorization(authorityKey, delegate, 0)
+		msg := suite.buildSetCodeTxWithAuth(authority, suite.senderKey(), auth, 60000)
+		res, err := suite.App.EvmKeeper.EthereumTx(suite.Ctx, msg)
+		suite.Require().NoError(err)
+		suite.Require().False(res.Failed(), res.VmError)
+		return res.GasUsed
+	}
+
+	coldGas := gasUsedProbing(func(common.Address) common.Address { return unrelated })
+	destinationGas := gasUsedProbing(func(authority common.Address) common.Address { return authority })
+	delegateGas := gasUsedProbing(func(common.Address) common.Address { return delegate })
+
+	coldWarmDelta := params.ColdAccountAccessCostEIP2929 - params.WarmStorageReadCostEIP2929
+	suite.Require().Equal(coldWarmDelta, coldGas-destinationGas, "tx destination should be warm")
+	suite.Require().Equal(destinationGas, delegateGas, "delegation target should be warm")
+}
+
+func balanceProbeCode(probe common.Address) []byte {
+	code := append([]byte{byte(vm.PUSH20)}, probe.Bytes()...)
+	return append(code, byte(vm.BALANCE), byte(vm.POP), byte(vm.STOP))
+}
+
 func (suite *StateTransitionTestSuite) buildSetCodeTx(
 	to common.Address,
 	authorityKey *ecdsa.PrivateKey,
@@ -1245,7 +1414,7 @@ func (suite *StateTransitionTestSuite) createContractGethMsg(nonce uint64, signe
 	if err != nil {
 		return nil, err
 	}
-	return ethMsg.AsMessage(nil), nil
+	return ethMsg.AsMessage(nil)
 }
 
 func (suite *StateTransitionTestSuite) TestGetProposerAddress() {
@@ -1298,16 +1467,15 @@ func (suite *StateTransitionTestSuite) TestBlobBaseFeeOpcode() {
 		cfg.TxConfig = suite.App.EvmKeeper.TxConfig(suite.Ctx, common.Hash{})
 
 		msg := &core.Message{
-			To:              &targetAddr,
-			From:            suite.Address,
-			Nonce:           suite.StateDB().GetNonce(suite.Address),
-			Value:           big.NewInt(0),
-			GasLimit:        100000,
-			GasPrice:        big.NewInt(0),
-			GasFeeCap:       big.NewInt(0),
-			GasTipCap:       big.NewInt(0),
-			Data:            nil,
-			SkipNonceChecks: true,
+			To:        &targetAddr,
+			From:      suite.Address,
+			Nonce:     suite.StateDB().GetNonce(suite.Address),
+			Value:     uint256.NewInt(0),
+			GasLimit:  100000,
+			GasPrice:  uint256.NewInt(0),
+			GasFeeCap: uint256.NewInt(0),
+			GasTipCap: uint256.NewInt(0),
+			Data:      nil,
 		}
 
 		result, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
@@ -1334,16 +1502,15 @@ func (suite *StateTransitionTestSuite) TestBlobBaseFeeOpcode() {
 		}
 
 		msg := &core.Message{
-			To:              &targetAddr,
-			From:            suite.Address,
-			Nonce:           suite.StateDB().GetNonce(suite.Address),
-			Value:           big.NewInt(0),
-			GasLimit:        100000,
-			GasPrice:        big.NewInt(0),
-			GasFeeCap:       big.NewInt(0),
-			GasTipCap:       big.NewInt(0),
-			Data:            nil,
-			SkipNonceChecks: true,
+			To:        &targetAddr,
+			From:      suite.Address,
+			Nonce:     suite.StateDB().GetNonce(suite.Address),
+			Value:     uint256.NewInt(0),
+			GasLimit:  100000,
+			GasPrice:  uint256.NewInt(0),
+			GasFeeCap: uint256.NewInt(0),
+			GasTipCap: uint256.NewInt(0),
+			Data:      nil,
 		}
 
 		result, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
@@ -1365,9 +1532,9 @@ func (suite *StateTransitionTestSuite) TestPragueFloorDataGas() {
 	calldata := bytes.Repeat([]byte{0xff}, 1024)
 	ethCfg := suite.App.EvmKeeper.GetParams(suite.Ctx).ChainConfig.EthereumConfig(suite.App.EvmKeeper.ChainID())
 	rules := ethCfg.Rules(big.NewInt(suite.Ctx.BlockHeight()), ethCfg.MergeNetsplitBlock != nil, uint64(suite.Ctx.BlockHeader().Time.Unix()))
-	intrinsicGas, err := suite.App.EvmKeeper.GetEthIntrinsicGas(&core.Message{To: &suite.Address, Data: calldata}, rules, false)
+	intrinsicGas, err := suite.App.EvmKeeper.GetEthIntrinsicGas(&core.Message{To: &suite.Address, Data: calldata}, rules)
 	suite.Require().NoError(err)
-	floorDataGas, err := core.FloorDataGas(calldata)
+	floorDataGas, err := core.FloorDataGas(rules, suite.Address, &suite.Address, nil, calldata, nil)
 	suite.Require().NoError(err)
 	suite.Require().Less(intrinsicGas, floorDataGas, "test invariant: floor > intrinsic")
 
@@ -1380,16 +1547,15 @@ func (suite *StateTransitionTestSuite) TestPragueFloorDataGas() {
 
 	suite.Run("rejects gasLimit below floor", func() {
 		msg := &core.Message{
-			To:              &to,
-			From:            suite.Address,
-			Nonce:           suite.StateDB().GetNonce(suite.Address),
-			Value:           big.NewInt(0),
-			GasLimit:        intrinsicGas,
-			GasPrice:        big.NewInt(0),
-			GasFeeCap:       big.NewInt(0),
-			GasTipCap:       big.NewInt(0),
-			Data:            calldata,
-			SkipNonceChecks: true,
+			To:        &to,
+			From:      suite.Address,
+			Nonce:     suite.StateDB().GetNonce(suite.Address),
+			Value:     uint256.NewInt(0),
+			GasLimit:  intrinsicGas,
+			GasPrice:  uint256.NewInt(0),
+			GasFeeCap: uint256.NewInt(0),
+			GasTipCap: uint256.NewInt(0),
+			Data:      calldata,
 		}
 
 		_, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
@@ -1399,16 +1565,15 @@ func (suite *StateTransitionTestSuite) TestPragueFloorDataGas() {
 
 	suite.Run("accepts gasLimit at floor and charges floor gas", func() {
 		msg := &core.Message{
-			To:              &to,
-			From:            suite.Address,
-			Nonce:           suite.StateDB().GetNonce(suite.Address),
-			Value:           big.NewInt(0),
-			GasLimit:        floorDataGas, // exactly at floor
-			GasPrice:        big.NewInt(0),
-			GasFeeCap:       big.NewInt(0),
-			GasTipCap:       big.NewInt(0),
-			Data:            calldata,
-			SkipNonceChecks: true,
+			To:        &to,
+			From:      suite.Address,
+			Nonce:     suite.StateDB().GetNonce(suite.Address),
+			Value:     uint256.NewInt(0),
+			GasLimit:  floorDataGas, // exactly at floor
+			GasPrice:  uint256.NewInt(0),
+			GasFeeCap: uint256.NewInt(0),
+			GasTipCap: uint256.NewInt(0),
+			Data:      calldata,
 		}
 
 		result, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
@@ -1421,16 +1586,15 @@ func (suite *StateTransitionTestSuite) TestPragueFloorDataGas() {
 
 	suite.Run("accepts gasLimit above floor and charges at least floor gas", func() {
 		msg := &core.Message{
-			To:              &to,
-			From:            suite.Address,
-			Nonce:           suite.StateDB().GetNonce(suite.Address),
-			Value:           big.NewInt(0),
-			GasLimit:        floorDataGas * 2, // well above floor
-			GasPrice:        big.NewInt(0),
-			GasFeeCap:       big.NewInt(0),
-			GasTipCap:       big.NewInt(0),
-			Data:            calldata,
-			SkipNonceChecks: true,
+			To:        &to,
+			From:      suite.Address,
+			Nonce:     suite.StateDB().GetNonce(suite.Address),
+			Value:     uint256.NewInt(0),
+			GasLimit:  floorDataGas * 2, // well above floor
+			GasPrice:  uint256.NewInt(0),
+			GasFeeCap: uint256.NewInt(0),
+			GasTipCap: uint256.NewInt(0),
+			Data:      calldata,
 		}
 
 		result, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
@@ -1441,8 +1605,8 @@ func (suite *StateTransitionTestSuite) TestPragueFloorDataGas() {
 	})
 }
 
-// TestOsakaMaxTxGas verifies EIP-7825 per-tx gas limit enforcement in ApplyMessageWithConfig.
-// A transaction whose gasLimit exceeds params.MaxTxGas must be rejected once Osaka is active.
+// TestOsakaMaxTxGas verifies that the EIP-7825 per-tx gas cap applies to transactions
+// once Osaka is active, but not to messages applied directly (eth_call, module calls).
 func (suite *StateTransitionTestSuite) TestOsakaMaxTxGas() {
 	suite.SetupTest()
 
@@ -1453,59 +1617,141 @@ func (suite *StateTransitionTestSuite) TestOsakaMaxTxGas() {
 
 	suite.Require().True(cfg.Rules.IsOsaka, "Osaka must be active for this test")
 
-	suite.Run("rejects gasLimit above MaxTxGas", func() {
-		msg := &core.Message{
-			To:              &to,
-			From:            suite.Address,
-			Nonce:           suite.StateDB().GetNonce(suite.Address),
-			Value:           big.NewInt(0),
-			GasLimit:        params.MaxTxGas + 1,
-			GasPrice:        big.NewInt(0),
-			GasFeeCap:       big.NewInt(0),
-			GasTipCap:       big.NewInt(0),
-			SkipNonceChecks: true,
+	newMsg := func(gasLimit uint64) *core.Message {
+		return &core.Message{
+			To:        &to,
+			From:      suite.Address,
+			Nonce:     suite.StateDB().GetNonce(suite.Address),
+			Value:     uint256.NewInt(0),
+			GasLimit:  gasLimit,
+			GasPrice:  uint256.NewInt(0),
+			GasFeeCap: uint256.NewInt(0),
+			GasTipCap: uint256.NewInt(0),
 		}
+	}
 
-		_, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
-		suite.Require().Error(err, "must reject gasLimit > params.MaxTxGas under Osaka")
+	suite.Run("ApplyTransaction rejects gasLimit above MaxTxGas", func() {
+		signer := ethtypes.LatestSignerForChainID(suite.App.EvmKeeper.ChainID())
+		tx, err := ethtypes.SignNewTx(suite.senderKey(), signer, &ethtypes.DynamicFeeTx{
+			ChainID:   suite.App.EvmKeeper.ChainID(),
+			Nonce:     suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address),
+			GasTipCap: big.NewInt(0),
+			GasFeeCap: big.NewInt(0),
+			Gas:       params.MaxTxGas + 1,
+			To:        &to,
+			Value:     big.NewInt(0),
+		})
+		suite.Require().NoError(err)
+		msgEth := &types.MsgEthereumTx{}
+		suite.Require().NoError(msgEth.FromSignedEthereumTx(tx, signer))
+
+		_, err = suite.App.EvmKeeper.ApplyTransaction(suite.Ctx, msgEth)
 		suite.Require().ErrorIs(err, core.ErrGasLimitTooHigh)
-		suite.Require().Contains(err.Error(), "transaction gas limit too high")
 	})
 
 	suite.Run("accepts gasLimit at MaxTxGas", func() {
-		msg := &core.Message{
-			To:              &to,
-			From:            suite.Address,
-			Nonce:           suite.StateDB().GetNonce(suite.Address),
-			Value:           big.NewInt(0),
-			GasLimit:        params.MaxTxGas,
-			GasPrice:        big.NewInt(0),
-			GasFeeCap:       big.NewInt(0),
-			GasTipCap:       big.NewInt(0),
-			SkipNonceChecks: true,
-		}
-
-		result, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
+		result, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, newMsg(params.MaxTxGas), cfg, true)
 		suite.Require().NoError(err)
 		suite.Require().False(result.Failed())
 	})
 
-	suite.Run("skips cap for eth_call/eth_estimateGas messages", func() {
-		msg := &core.Message{
-			To:                    &to,
-			From:                  suite.Address,
-			Nonce:                 suite.StateDB().GetNonce(suite.Address),
-			Value:                 big.NewInt(0),
-			GasLimit:              params.MaxTxGas + 1,
-			GasPrice:              big.NewInt(0),
-			GasFeeCap:             big.NewInt(0),
-			GasTipCap:             big.NewInt(0),
-			SkipNonceChecks:       true,
-			SkipTransactionChecks: true,
-		}
+	suite.Run("messages applied directly are not capped", func() {
+		result, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, newMsg(params.MaxTxGas+1), cfg, true)
+		suite.Require().NoError(err)
+		suite.Require().False(result.Failed())
 
-		result, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
-		suite.Require().NoError(err, "eth_call/eth_estimateGas messages must bypass the MaxTxGas cap")
+		result, err = suite.App.EvmKeeper.ApplyMessage(suite.Ctx, newMsg(params.MaxTxGas+1), nil, false)
+		suite.Require().NoError(err)
 		suite.Require().False(result.Failed())
 	})
+}
+
+// TestAmsterdamBestEffort smoke-tests the Amsterdam features ethermint supports:
+// EIP-7708 transfer logs and EIP-8037 state gas, which
+// is charged from the execution gas since ethermint keeps a single gas pool.
+func (suite *StateTransitionTestSuite) TestAmsterdamBestEffort() {
+	suite.SetupTest()
+	// The block config is cached per block, so build the pre-Amsterdam one in a branch.
+	preCtx, _ := suite.Ctx.CacheContext()
+	preCfg, err := suite.App.EvmKeeper.EVMConfig(preCtx, suite.App.EvmKeeper.ChainID(), common.Hash{})
+	suite.Require().NoError(err)
+	suite.Require().False(preCfg.Rules.IsAmsterdam)
+
+	evmParams := suite.App.EvmKeeper.GetParams(suite.Ctx)
+	zero := sdkmath.ZeroInt()
+	evmParams.ChainConfig.AmsterdamTime = &zero
+	suite.Require().Error(suite.App.EvmKeeper.SetParams(suite.Ctx, evmParams))
+	// SetParams refuses Amsterdam, so write the params to the store directly.
+	suite.Ctx.KVStore(suite.App.GetKey(types.StoreKey)).
+		Set(types.KeyPrefixParams, suite.App.AppCodec().MustMarshal(&evmParams))
+
+	cfg, err := suite.App.EvmKeeper.EVMConfig(suite.Ctx, suite.App.EvmKeeper.ChainID(), common.Hash{})
+	suite.Require().NoError(err)
+	suite.Require().True(cfg.Rules.IsAmsterdam)
+
+	suite.Require().NoError(suite.App.EvmKeeper.SetBalance(suite.Ctx, suite.Address, *uint256.NewInt(1e18), types.DefaultEVMDenom))
+
+	suite.Run("value transfer emits an EIP-7708 log", func() {
+		to := common.Address{0x77}
+		msg := &core.Message{
+			From:      suite.Address,
+			To:        &to,
+			Nonce:     suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address),
+			Value:     uint256.NewInt(1000),
+			GasLimit:  params.MaxTxGas,
+			GasPrice:  uint256.NewInt(0),
+			GasFeeCap: uint256.NewInt(0),
+			GasTipCap: uint256.NewInt(0),
+		}
+		res, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, msg, cfg, true)
+		suite.Require().NoError(err)
+		suite.Require().False(res.Failed(), res.VmError)
+		suite.Require().Len(res.Logs, 1)
+		suite.Require().Equal(ethtypes.EthTransferLog(suite.Address, to, uint256.NewInt(1000)).Topics, types.LogsToEthereum(res.Logs)[0].Topics)
+	})
+
+	suite.Run("contract deployment pays state gas", func() {
+		// Init code PUSH1 0x20 PUSH1 0x00 RETURN deploys 32 zero bytes.
+		newMsg := func() *core.Message {
+			return &core.Message{
+				From:      suite.Address,
+				Nonce:     suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address),
+				Value:     uint256.NewInt(0),
+				GasLimit:  params.MaxTxGas,
+				GasPrice:  uint256.NewInt(0),
+				GasFeeCap: uint256.NewInt(0),
+				GasTipCap: uint256.NewInt(0),
+				Data:      []byte{0x60, 0x20, 0x60, 0x00, 0xf3},
+			}
+		}
+		// Report the actual gas used rather than the 50% gas-limit floor.
+		preCfg.FeeMarketParams.MinGasMultiplier = sdkmath.LegacyZeroDec()
+		cfg.FeeMarketParams.MinGasMultiplier = sdkmath.LegacyZeroDec()
+		pre, err := suite.App.EvmKeeper.ApplyMessageWithConfig(preCtx, newMsg(), preCfg, false)
+		suite.Require().NoError(err)
+		suite.Require().False(pre.Failed(), pre.VmError)
+
+		res, err := suite.App.EvmKeeper.ApplyMessageWithConfig(suite.Ctx, newMsg(), cfg, false)
+		suite.Require().NoError(err)
+		suite.Require().False(res.Failed(), res.VmError)
+		// The code deposit is priced per state byte. The top-level account creation
+		// state charge is not implemented yet.
+		suite.Require().Greater(res.GasUsed, uint64(32*params.CostPerStateByte))
+		suite.Require().NotEqual(pre.GasUsed, res.GasUsed)
+	})
+}
+
+// TestEVMConfigRulesMatchInterpreter checks that the block config rules agree with
+// the interpreter's even when merge_netsplit_block is unset.
+func (suite *StateTransitionTestSuite) TestEVMConfigRulesMatchInterpreter() {
+	suite.SetupTest()
+	evmParams := suite.App.EvmKeeper.GetParams(suite.Ctx)
+	evmParams.ChainConfig.MergeNetsplitBlock = nil
+	suite.Require().NoError(suite.App.EvmKeeper.SetParams(suite.Ctx, evmParams))
+	suite.App.EvmKeeper.RemoveParamsCache(suite.Ctx)
+
+	cfg, err := suite.App.EvmKeeper.EVMConfig(suite.Ctx, suite.App.EvmKeeper.ChainID(), common.Hash{})
+	suite.Require().NoError(err)
+	evm := suite.App.EvmKeeper.NewEVM(suite.Ctx, &core.Message{From: suite.Address}, cfg, suite.StateDB())
+	suite.Require().Equal(evm.GetRules(), cfg.Rules)
 }

@@ -150,7 +150,7 @@ func (suite *BackendTestSuite) buildFormattedBlock(
 				tx,
 				common.BytesToHash(header.Hash()),
 				uint64(header.Height),
-				safeBlockTime(header.Time.Unix()),
+				header.Time,
 				uint64(0),
 				baseFee,
 				suite.backend.chainID,
@@ -175,7 +175,7 @@ func (suite *BackendTestSuite) buildFormattedBlock(
 		Withdrawals:  ethtypes.Withdrawals{},
 	}
 	ethBlock := ethtypes.NewBlock(ethHeader, ethBody, nil, trie.NewStackTrie(nil))
-	return rpctypes.FormatBlock(ethBlock.Header(), header.Hash(), resBlock.Block.Size(), ethRPCTxs)
+	return rpctypes.FormatBlock(ethBlock.Header(), header.Time, header.Hash(), resBlock.Block.Size(), ethRPCTxs)
 }
 
 func (suite *BackendTestSuite) generateTestKeyring(clientDir string) (keyring.Keyring, error) {

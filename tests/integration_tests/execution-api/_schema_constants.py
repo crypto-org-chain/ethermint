@@ -60,6 +60,10 @@ RELAXED_BLOCK_TRANSACTION_SCHEMA_EXCEPTIONS = {
     "eth_getBlockByNumber/get-finalized",
     "eth_getBlockByNumber/get-latest",
     "eth_getBlockByNumber/get-safe",
+    # Replayed against a local block whose transaction is legacy,
+    # while the fixture's is type 0x2,
+    # so the 1559-only fields are absent for the right reason.
+    "testing_commitBlockV1/commit-block-with-transactions",
 }
 
 MODERN_BLOCK_FIELDS = {
@@ -83,6 +87,12 @@ ETH_SIMULATE_TRANSACTION_HARDFORK_FIELDS = {
     "yParity",
 }
 ETH_SIMULATE_TIMESTAMP_HEADROOM = 120
+
+# Base Denim millisecond timestamps served by Ethermint, never in the Geth fixtures.
+MS_TIMESTAMP_FIELDS = {
+    "blockTimestampMs",
+    "timestampMs",
+}
 
 LOCAL_FIXTURE_TX_FIELDS = {
     "chainId",
@@ -113,6 +123,14 @@ LOCAL_LOG_SCHEMA_EXCEPTIONS = {
 LOCAL_LOG_FUTURE_BLOCK_RANGE_EXCEPTIONS = {
     "eth_getLogs/filter-error-future-block-range",
 }
+LOCAL_LOG_FUTURE_FROM_BLOCK_EXCEPTIONS = {
+    "eth_getLogs/filter-error-future-block-to-latest",
+}
+# Both bounds have to land past the head to keep testing what this case is about;
+# reusing the partially-future rewrite above would just duplicate its sibling.
+LOCAL_LOG_FULLY_FUTURE_BLOCK_RANGE_EXCEPTIONS = {
+    "eth_getLogs/filter-error-fully-future-block-range",
+}
 LOCAL_PROOF_SCHEMA_EXCEPTIONS = {
     "eth_getProof/get-account-proof-blockhash",
 }
@@ -129,11 +147,14 @@ EXCLUDED_SCHEMA_SPEC_CASES = {
     "eth_getBlockByNumber/get-block-merge-fork",
     "eth_getBlockByNumber/get-block-shanghai-fork",
     "eth_getBlockByNumber/get-block-cancun-fork",
+    # Blob (type-3) transactions are rejected by MsgEthereumTx.ValidateBasic.
+    "eth_getTransactionByHash/get-blob-tx",
+    "eth_getTransactionReceipt/get-blob-tx",
+    "eth_sendRawTransaction/send-blob-tx",
 }
 
 TRANSACTION_BY_HASH_LOCAL_TX_KEYS = {
     "eth_getTransactionByHash/get-access-list": "access_list",
-    "eth_getTransactionByHash/get-blob-tx": "blob",
     "eth_getTransactionByHash/get-dynamic-fee": "dynamic_fee",
     "eth_getTransactionByHash/get-legacy-create": "legacy_create",
     "eth_getTransactionByHash/get-legacy-input": "legacy_create",
@@ -142,7 +163,6 @@ TRANSACTION_BY_HASH_LOCAL_TX_KEYS = {
 }
 TRANSACTION_RECEIPT_LOCAL_TX_KEYS = {
     "eth_getTransactionReceipt/get-access-list": "access_list",
-    "eth_getTransactionReceipt/get-blob-tx": "blob",
     "eth_getTransactionReceipt/get-dynamic-fee": "dynamic_fee",
     "eth_getTransactionReceipt/get-legacy-contract": "legacy_create",
     "eth_getTransactionReceipt/get-legacy-input": "legacy_create",
@@ -151,7 +171,6 @@ TRANSACTION_RECEIPT_LOCAL_TX_KEYS = {
 }
 SEND_RAW_TRANSACTION_LOCAL_TX_KEYS = {
     "eth_sendRawTransaction/send-access-list-transaction": "access_list",
-    "eth_sendRawTransaction/send-blob-tx": "blob",
     "eth_sendRawTransaction/send-dynamic-fee-access-list-transaction": (
         "dynamic_fee_access_list"
     ),
@@ -162,7 +181,4 @@ SEND_RAW_TRANSACTION_LOCAL_TX_KEYS = {
 LEGACY_CREATE_BYTECODE = (
     "0x600d380380600d6000396000f360004381526020014681526020014181526020014"
     + "881526020014481526020013281526020013481526020016000f3"
-)
-BLOB_VERSIONED_HASH = (
-    "0x0100000000000000000000000000000000000000000000000000000000000000"
 )

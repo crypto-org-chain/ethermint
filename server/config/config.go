@@ -67,6 +67,12 @@ const (
 
 	DefaultHTTPTimeout = 30 * time.Second
 
+	DefaultReceiptWaitTimeout = 20 * time.Second
+
+	DefaultReceiptWaitMaxTimeout = 1 * time.Minute
+
+	DefaultMaxReceiptWaiters = 256
+
 	DefaultHTTPIdleTimeout = 120 * time.Second
 
 	// DefaultAllowUnprotectedTxs value is false
@@ -85,16 +91,10 @@ const (
 	// DefaultBatchResponseMaxSize is the default maximum cumulative response size in bytes for a batch.
 	DefaultBatchResponseMaxSize = 25 * 1000 * 1000
 
-	BlockExecutorSequential = "sequential"
-	BlockExecutorBlockSTM   = "block-stm"
-	DefaultMaxTxs           = 3000
+	DefaultMaxTxs = 3000
 )
 
-var (
-	evmTracers = []string{"json", "markdown", "struct", "access_list"}
-
-	blockExecutors = []string{BlockExecutorSequential, BlockExecutorBlockSTM}
-)
+var evmTracers = []string{"json", "markdown", "struct", "access_list"}
 
 // Config defines the server's top level configuration. It includes the default app config
 // from the SDK as well as the EVM configuration to enable the JSON-RPC APIs.
@@ -111,12 +111,6 @@ type EVMConfig struct {
 	// Tracer defines vm.Tracer type that the EVM will use if the node is run in
 	// trace mode. Default: 'json'.
 	Tracer string `mapstructure:"tracer"`
-	// BlockExecutor set block executor type, "block-stm" for parallel execution, "sequential" for sequential execution.
-	BlockExecutor string `mapstructure:"block-executor"`
-	// BlockSTMWorkers is the number of workers for block-stm execution, `0` means using all available CPUs.
-	BlockSTMWorkers int `mapstructure:"block-stm-workers"`
-	// BlockSTMPreEstimate is the flag to enable pre-estimation for block-stm execution.
-	BlockSTMPreEstimate bool `mapstructure:"block-stm-pre-estimate"`
 }
 
 // JSONRPCConfig defines configuration for the EVM RPC server.
@@ -149,6 +143,12 @@ type JSONRPCConfig struct {
 	HTTPTimeout time.Duration `mapstructure:"http-timeout"`
 	// HTTPIdleTimeout is the idle timeout of http json-rpc server.
 	HTTPIdleTimeout time.Duration `mapstructure:"http-idle-timeout"`
+	// ReceiptWaitTimeout is the eth_sendRawTransactionSync receipt wait when the client sets none.
+	ReceiptWaitTimeout time.Duration `mapstructure:"receipt-wait-timeout"`
+	// ReceiptWaitMaxTimeout caps the client-requested eth_sendRawTransactionSync receipt wait.
+	ReceiptWaitMaxTimeout time.Duration `mapstructure:"receipt-wait-max-timeout"`
+	// MaxReceiptWaiters caps eth_sendRawTransactionSync calls waiting for a receipt node-wide (0 disables the cap).
+	MaxReceiptWaiters int `mapstructure:"max-receipt-waiters"`
 	// BatchRequestLimit is the maximum number of requests in a JSON-RPC batch (0 disables the item limit).
 	BatchRequestLimit int `mapstructure:"batch-request-limit"`
 	// BatchResponseMaxSize is the maximum cumulative response size in bytes for a batched call (0 disables the size limit).
@@ -230,8 +230,7 @@ func DefaultConfig() *Config {
 // DefaultEVMConfig returns the default EVM configuration
 func DefaultEVMConfig() *EVMConfig {
 	return &EVMConfig{
-		Tracer:        DefaultEVMTracer,
-		BlockExecutor: BlockExecutorSequential,
+		Tracer: DefaultEVMTracer,
 	}
 }
 
@@ -239,10 +238,6 @@ func DefaultEVMConfig() *EVMConfig {
 func (c EVMConfig) Validate() error {
 	if c.Tracer != "" && !cmtstrings.StringInSlice(c.Tracer, evmTracers) {
 		return fmt.Errorf("invalid tracer type %s, available types: %v", c.Tracer, evmTracers)
-	}
-
-	if c.BlockExecutor != "" && !cmtstrings.StringInSlice(c.BlockExecutor, blockExecutors) {
-		return fmt.Errorf("invalid block executor type %s, available types: %v", c.BlockExecutor, blockExecutors)
 	}
 
 	return nil
@@ -275,6 +270,9 @@ func DefaultJSONRPCConfig() *JSONRPCConfig {
 		LogsCap:                  DefaultLogsCap,
 		HTTPTimeout:              DefaultHTTPTimeout,
 		HTTPIdleTimeout:          DefaultHTTPIdleTimeout,
+		ReceiptWaitTimeout:       DefaultReceiptWaitTimeout,
+		ReceiptWaitMaxTimeout:    DefaultReceiptWaitMaxTimeout,
+		MaxReceiptWaiters:        DefaultMaxReceiptWaiters,
 		BatchRequestLimit:        DefaultBatchRequestLimit,
 		BatchResponseMaxSize:     DefaultBatchResponseMaxSize,
 		AllowUnprotectedTxs:      DefaultAllowUnprotectedTxs,
@@ -326,6 +324,18 @@ func (c JSONRPCConfig) Validate() error {
 		return errors.New("JSON-RPC HTTP idle timeout duration cannot be negative")
 	}
 
+	if c.ReceiptWaitTimeout <= 0 {
+		return errors.New("JSON-RPC receipt wait timeout must be positive")
+	}
+
+	if c.ReceiptWaitMaxTimeout <= 0 {
+		return errors.New("JSON-RPC receipt wait max timeout must be positive")
+	}
+
+	if c.MaxReceiptWaiters < 0 {
+		return errors.New("JSON-RPC max receipt waiters cannot be negative")
+	}
+
 	if c.BatchRequestLimit < 0 {
 		return errors.New("JSON-RPC batch request limit cannot be negative")
 	}
@@ -359,13 +369,13 @@ func validateWsOrigins(origins []string) error {
 	return nil
 }
 
-// getIntOrDefault returns v's int for key when the key is set; otherwise def.
+// getOrDefault returns get(key) when the key is set in v; otherwise def.
 // Used so existing app.toml files without new keys keep safe defaults (not Go zero).
-func getIntOrDefault(v *viper.Viper, key string, def int) int {
+func getOrDefault[T any](v *viper.Viper, key string, def T, get func(string) T) T {
 	if !v.IsSet(key) {
 		return def
 	}
-	return v.GetInt(key)
+	return get(key)
 }
 
 // DefaultTLSConfig returns the default TLS configuration
@@ -403,10 +413,7 @@ func GetConfig(v *viper.Viper) (Config, error) {
 	return Config{
 		Config: cfg,
 		EVM: EVMConfig{
-			Tracer:              v.GetString("evm.tracer"),
-			BlockExecutor:       v.GetString("evm.block-executor"),
-			BlockSTMWorkers:     v.GetInt("evm.block-stm-workers"),
-			BlockSTMPreEstimate: v.GetBool("evm.block-stm-pre-estimate"),
+			Tracer: v.GetString("evm.tracer"),
 		},
 		JSONRPC: JSONRPCConfig{
 			Enable:                   v.GetBool("json-rpc.enable"),
@@ -423,8 +430,11 @@ func GetConfig(v *viper.Viper) (Config, error) {
 			BlockRangeCap:            v.GetInt32("json-rpc.block-range-cap"),
 			HTTPTimeout:              v.GetDuration("json-rpc.http-timeout"),
 			HTTPIdleTimeout:          v.GetDuration("json-rpc.http-idle-timeout"),
-			BatchRequestLimit:        getIntOrDefault(v, "json-rpc.batch-request-limit", DefaultBatchRequestLimit),
-			BatchResponseMaxSize:     getIntOrDefault(v, "json-rpc.batch-response-max-size", DefaultBatchResponseMaxSize),
+			ReceiptWaitTimeout:       getOrDefault(v, "json-rpc.receipt-wait-timeout", DefaultReceiptWaitTimeout, v.GetDuration),
+			ReceiptWaitMaxTimeout:    getOrDefault(v, "json-rpc.receipt-wait-max-timeout", DefaultReceiptWaitMaxTimeout, v.GetDuration),
+			MaxReceiptWaiters:        getOrDefault(v, "json-rpc.max-receipt-waiters", DefaultMaxReceiptWaiters, v.GetInt),
+			BatchRequestLimit:        getOrDefault(v, "json-rpc.batch-request-limit", DefaultBatchRequestLimit, v.GetInt),
+			BatchResponseMaxSize:     getOrDefault(v, "json-rpc.batch-response-max-size", DefaultBatchResponseMaxSize, v.GetInt),
 			MaxOpenConnections:       v.GetInt("json-rpc.max-open-connections"),
 			EnableIndexer:            v.GetBool("json-rpc.enable-indexer"),
 			AllowIndexerGap:          v.GetBool("json-rpc.allow-indexer-gap"),

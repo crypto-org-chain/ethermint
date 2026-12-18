@@ -23,7 +23,6 @@ import (
 	"github.com/cosmos/cosmos-sdk/x/auth/migrations/legacytx"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	txTypes "github.com/cosmos/cosmos-sdk/types/tx"
 
 	apitypes "github.com/ethereum/go-ethereum/signer/core/apitypes"
 	"github.com/evmos/ethermint/types"
@@ -75,6 +74,10 @@ func legacyDecodeAminoSignDoc(signDocBytes []byte) (apitypes.TypedData, error) {
 		return apitypes.TypedData{}, err
 	}
 
+	if err := rejectUncommittedAminoFields(signDocBytes); err != nil {
+		return apitypes.TypedData{}, err
+	}
+
 	var aminoDoc legacytx.StdSignDoc
 	if err := aminoCodec.UnmarshalJSON(signDocBytes, &aminoDoc); err != nil {
 		return apitypes.TypedData{}, err
@@ -83,6 +86,14 @@ func legacyDecodeAminoSignDoc(signDocBytes []byte) (apitypes.TypedData, error) {
 	var fees legacytx.StdFee
 	if err := aminoCodec.UnmarshalJSON(aminoDoc.Fee, &fees); err != nil {
 		return apitypes.TypedData{}, err
+	}
+
+	if fees.Granter != "" {
+		return apitypes.TypedData{}, errors.New("legacy EIP-712 signing does not commit fee granter, so it must be empty")
+	}
+
+	if fees.Payer != "" {
+		return apitypes.TypedData{}, errors.New("legacy EIP-712 signing does not commit fee payer, so it must be empty")
 	}
 
 	// Validate payload messages
@@ -143,18 +154,8 @@ func legacyDecodeProtobufSignDoc(signDocBytes []byte) (apitypes.TypedData, error
 		return apitypes.TypedData{}, err
 	}
 
-	signDoc := &txTypes.SignDoc{}
-	if err := signDoc.Unmarshal(signDocBytes); err != nil {
-		return apitypes.TypedData{}, err
-	}
-
-	authInfo := &txTypes.AuthInfo{}
-	if err := authInfo.Unmarshal(signDoc.AuthInfoBytes); err != nil {
-		return apitypes.TypedData{}, err
-	}
-
-	body := &txTypes.TxBody{}
-	if err := body.Unmarshal(signDoc.BodyBytes); err != nil {
+	signDoc, body, authInfo, err := unmarshalSignDocStrict(signDocBytes)
+	if err != nil {
 		return apitypes.TypedData{}, err
 	}
 
@@ -164,15 +165,24 @@ func legacyDecodeProtobufSignDoc(signDocBytes []byte) (apitypes.TypedData, error
 
 	// Until support for these fields is added, throw an error at their presence
 	if body.GetTimeoutTimestamp() != nil ||
+		body.Unordered ||
 		len(body.ExtensionOptions) != 0 ||
 		len(body.NonCriticalExtensionOptions) != 0 {
 		return apitypes.TypedData{}, errors.New(
-			"body contains unsupported fields: TimeoutTimestamp, ExtensionOptions, or NonCriticalExtensionOptions",
+			"body contains unsupported fields: TimeoutTimestamp, Unordered, ExtensionOptions, or NonCriticalExtensionOptions",
 		)
 	}
 
 	if len(authInfo.SignerInfos) != 1 {
 		return apitypes.TypedData{}, fmt.Errorf("invalid number of signer infos provided, expected 1 got %v", len(authInfo.SignerInfos))
+	}
+
+	if authInfo.Fee.Granter != "" {
+		return apitypes.TypedData{}, errors.New("legacy EIP-712 signing does not commit fee granter, so it must be empty")
+	}
+
+	if authInfo.Fee.Payer != "" {
+		return apitypes.TypedData{}, errors.New("legacy EIP-712 signing does not commit fee payer, so it must be empty")
 	}
 
 	// Validate payload messages

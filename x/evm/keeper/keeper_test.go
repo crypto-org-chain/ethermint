@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	_ "embed"
+	"errors"
 	"math"
 	"math/big"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
+	ethparams "github.com/ethereum/go-ethereum/params"
 )
 
 type KeeperTestSuite struct {
@@ -176,6 +178,152 @@ func (suite *KeeperTestSuite) TestGetAccountStorage() {
 					)
 				}
 			}
+		})
+	}
+}
+
+func (suite *KeeperTestSuite) TestAddPreinstallsRejectsReservedAddresses() {
+	for _, tc := range []struct {
+		name string
+		addr common.Address
+	}{
+		{"system address", ethparams.SystemAddress},
+		{"default precompile", common.BytesToAddress([]byte{0x01})},
+	} {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			err := suite.App.EvmKeeper.AddPreinstalls(suite.Ctx, []types.Preinstall{{
+				Name:    "reserved",
+				Address: tc.addr.Hex(),
+				Code:    "0x6001",
+			}})
+			suite.Require().ErrorIs(err, types.ErrInvalidPreinstall)
+		})
+	}
+}
+
+func (suite *KeeperTestSuite) TestAddPreinstallsAddressPolicy() {
+	refused := common.HexToAddress("0x00000000000000000000000000000000000B0b00")
+	allowed := common.HexToAddress("0x00000000000000000000000000000000000A11cE")
+	errRefused := errors.New("refused")
+	preinstall := func(addr common.Address) types.Preinstall {
+		return types.Preinstall{Name: "test", Address: addr.Hex(), Code: "0x6001"}
+	}
+	hasCode := func(addr common.Address) bool {
+		acct := suite.App.EvmKeeper.GetAccount(suite.Ctx, addr)
+		return acct != nil && acct.IsContract()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		targets []common.Address
+		expErr  error
+	}{
+		{"allowed", []common.Address{allowed}, nil},
+		{"refused", []common.Address{refused}, errRefused},
+		{"refused after allowed", []common.Address{allowed, refused}, errRefused},
+	} {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			suite.App.EvmKeeper.SetPreinstallAddressPolicy(func(_ sdk.Context, addr common.Address) error {
+				if addr == refused {
+					return errRefused
+				}
+				return nil
+			})
+
+			var preinstalls []types.Preinstall
+			for _, addr := range tc.targets {
+				preinstalls = append(preinstalls, preinstall(addr))
+			}
+			err := suite.App.EvmKeeper.AddPreinstalls(suite.Ctx, preinstalls)
+			if tc.expErr != nil {
+				suite.Require().ErrorIs(err, tc.expErr)
+			} else {
+				suite.Require().NoError(err)
+				suite.Require().True(hasCode(allowed))
+			}
+			suite.Require().False(hasCode(refused))
+		})
+	}
+
+	suite.Require().Panics(func() {
+		suite.App.EvmKeeper.SetPreinstallAddressPolicy(func(sdk.Context, common.Address) error { return nil })
+	})
+}
+
+func (suite *KeeperTestSuite) deployHistoryContract() {
+	for _, p := range types.DefaultPreinstalls {
+		if common.HexToAddress(p.Address) == ethparams.HistoryStorageAddress {
+			suite.Require().NoError(suite.App.EvmKeeper.AddPreinstalls(suite.Ctx, []types.Preinstall{p}))
+			return
+		}
+	}
+	suite.FailNow("EIP-2935 preinstall not found")
+}
+
+func (suite *KeeperTestSuite) TestHeaderHashLookup() {
+	const height = uint64(25)
+	hash := common.BytesToHash([]byte("block 25"))
+	testCases := []struct {
+		name            string
+		malleate        func()
+		expContractHash common.Hash
+		expHeaderHash   common.Hash
+	}{
+		{
+			name:            "stored in the history contract",
+			malleate:        func() { suite.App.EvmKeeper.SetHeaderHash(suite.Ctx) },
+			expContractHash: hash,
+			expHeaderHash:   hash,
+		},
+		{
+			name: "stored in the history contract with a custom window",
+			malleate: func() {
+				params := suite.App.EvmKeeper.GetParams(suite.Ctx)
+				params.HistoryServeWindow = 10
+				suite.Require().NoError(suite.App.EvmKeeper.SetParams(suite.Ctx, params))
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+				var slot common.Hash
+				slot[31] = byte(height % 10)
+				suite.Require().Equal(hash, suite.App.EvmKeeper.GetState(suite.Ctx, ethparams.HistoryStorageAddress, slot))
+			},
+			expContractHash: hash,
+			expHeaderHash:   hash,
+		},
+		{
+			name: "no history contract",
+			malleate: func() {
+				suite.Require().NoError(suite.App.EvmKeeper.DeleteAccount(suite.Ctx, ethparams.HistoryStorageAddress))
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+			},
+			expHeaderHash: hash,
+		},
+		{
+			name: "only in the legacy store behind a deployed contract",
+			malleate: func() {
+				suite.Require().NoError(suite.App.EvmKeeper.DeleteAccount(suite.Ctx, ethparams.HistoryStorageAddress))
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+				suite.deployHistoryContract()
+			},
+			expHeaderHash: hash,
+		},
+		{
+			name:     "not stored",
+			malleate: func() {},
+		},
+	}
+
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			suite.Ctx = suite.Ctx.WithBlockHeight(int64(height)).WithHeaderHash(hash.Bytes())
+			tc.malleate()
+
+			got, found := suite.App.EvmKeeper.GetHistoryContractHash(suite.Ctx, height)
+			suite.Require().Equal(tc.expContractHash, got)
+			suite.Require().Equal(tc.expContractHash != common.Hash{}, found)
+			suite.Require().Equal(tc.expHeaderHash, suite.App.EvmKeeper.GetHeaderHash(suite.Ctx, height))
 		})
 	}
 }

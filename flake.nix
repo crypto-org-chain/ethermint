@@ -1,12 +1,7 @@
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/0ad6f47ea4fe188f4bc8f0380f93ae8523337c6c";
+    nixpkgs.url = "github:NixOS/nixpkgs/d33083e70a19ddc785e800fe616d5458c4651efb";
     flake-utils.url = "github:numtide/flake-utils";
-    poetry2nix = {
-      url = "github:nix-community/poetry2nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-utils.follows = "flake-utils";
-    };
   };
 
   outputs =
@@ -14,7 +9,6 @@
       self,
       nixpkgs,
       flake-utils,
-      poetry2nix,
     }:
     let
       rev = self.shortRev or "dirty";
@@ -49,7 +43,10 @@
           inherit system;
           overlays = [
             gomodOverlay
-            poetry2nix.overlays.default
+            (import ./nix/poetry2nix.nix {
+              inherit sources;
+              bootstrapPkgs = nixpkgs.legacyPackages.${system};
+            })
           ]
           ++ self.overlays.default;
         };
@@ -77,7 +74,6 @@
     ))
     // {
       overlays.default = [
-        (import ./nix/build_overlay.nix)
         (final: super: {
           test-env = final.callPackage ./nix/testenv.nix { };
         })

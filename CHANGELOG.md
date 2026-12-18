@@ -37,6 +37,37 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ## Unreleased
 
+### State Machine Breaking
+
+* (ante) [#1168](https://github.com/crypto-org-chain/ethermint/pull/1168) fix(ante): reject eth txs whose tx body sets Unordered or TimeoutTimestamp.
+* (deps) [#1146](https://github.com/crypto-org-chain/ethermint/pull/1146) feat!: build against cosmos-sdk v0.55, drop x/params and textual sign mode.
+* (deps) [#1136](https://github.com/crypto-org-chain/ethermint/pull/1136) feat: integrate go-ethereum v1.17, see `docs/upgrade/go-ethereum-v1.17.md`.
+* (ante) [#1153](https://github.com/crypto-org-chain/ethermint/pull/1153) fix(ante): reject `eth_secp256k1` signatures outside DIRECT and LEGACY_AMINO_JSON, and EIP-712 txs with unsigned fields set.
+
+### API Breaking
+
+* (mempool) [#1145](https://github.com/crypto-org-chain/ethermint/pull/1145) refactor(mempool): EVM sig pre-verifier takes the decoded tx
+* (server) [#1116](https://github.com/crypto-org-chain/ethermint/pull/1116) refactor(server): drop the `[evm]` block-stm app.toml keys in favour of the cosmos-sdk base `block-executor`, `block-stm-workers` and `block-stm-pre-estimate` keys, and install the runner via `blockexec.Apply`.
+* (rpc) [#1132](https://github.com/crypto-org-chain/ethermint/pull/1132) fix(rpc): add `BlockTimeByHeight` to the `backend.EVMBackend` interface and `BlockTimesByRange` to the `filters.Backend` interface, to fill the `blockTimestamp` of logs.
+* (rpc) [#1141](https://github.com/crypto-org-chain/ethermint/pull/1141) feat(rpc): expose millisecond block timestamps (`timestampMs`, `blockTimestampMs`) on blocks, transactions and logs; RPC helpers and backend interfaces now pass block times as `time.Time`, and `GetLogs`/`GetLogsByHeight` return `RPCLog`s.
+* (rpc) [#1149](https://github.com/crypto-org-chain/ethermint/pull/1149) feat(rpc): add `eth_sendRawTransactionSync` (EIP-7966) and `SendRawTransactionSync` to the `backend.EVMBackend` interface.
+
+### Improvements
+
+* (deps) [#1181](https://github.com/crypto-org-chain/ethermint/pull/1181) chore(deps): bump Go to 1.26.12 and golang.org/x/net to v0.64.0.
+* (evm) [#1179](https://github.com/crypto-org-chain/ethermint/pull/1179) feat(evm): let apps refuse preinstall target addresses.
+* (deps) [#1144](https://github.com/crypto-org-chain/ethermint/pull/1144) chore(deps): bump Go to 1.26.10.
+
+### Bug Fixes
+
+* (eip712) [#1122](https://github.com/crypto-org-chain/ethermint/pull/1122) fix(eip712): require protobuf sign bytes to be the exact canonical SignDoc encoding before EIP-712 fallback verification.
+* (rpc) [#1109](https://github.com/crypto-org-chain/ethermint/pull/1109) fix(rpc): cap log filter address/topic lists and honor context cancellation in eth_getLogs.
+* (ante) [#1111](https://github.com/crypto-org-chain/ethermint/pull/1111) fix(ante): enforce EIP-3607 after Prague, exempting only EIP-7702 delegation designations.
+* (evm) [#1119](https://github.com/crypto-org-chain/ethermint/pull/1119) fix(evm): warm the EIP-7702 delegation target of the tx destination before the top-level call, matching go-ethereum gas metering.
+* (evm) [#1165](https://github.com/crypto-org-chain/ethermint/pull/1165) fix(evm): return a copy of contract code from GetCode.
+
+## [v0.24.0] - 2026-09-23
+
 ### API Breaking
 
 * (rpc) [#1091](https://github.com/crypto-org-chain/ethermint/pull/1091) fix(rpc): return `net_peerCount` as a hex quantity (`hexutil.Uint`) instead of a JSON number.
@@ -50,6 +81,10 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### Bug Fixes
 
+
+* (eip712) [#1107](https://github.com/crypto-org-chain/ethermint/pull/1107) fix(eip712): reject nonempty fee granter on EIP-712 signing paths.
+* (test) [#1100](https://github.com/crypto-org-chain/ethermint/pull/1100) test(rpc): pin the `ethereum/execution-apis` ref used by the JSON-RPC schema suite and cover the `eth_getLogs` future-`fromBlock` and `testing_commitBlockV1` spec cases added upstream.
+* (server) [#1099](https://github.com/crypto-org-chain/ethermint/pull/1099) fix(server): initialize OpenTelemetry.
 * (eip712) [#1074](https://github.com/crypto-org-chain/ethermint/pull/1074) fix(eip712): reject nonzero timeout_height on EIP-712 signing paths.
 * (rpc) [#1063](https://github.com/crypto-org-chain/ethermint/pull/1063) fix(rpc): exclude preceding Cosmos transaction gas from Ethereum receipt `cumulativeGasUsed`.
 * (evm) [#1056](https://github.com/crypto-org-chain/ethermint/pull/1056) enforce EIP-7825 per-transaction gas limit cap (`MaxTxGas`) once Osaka activates.

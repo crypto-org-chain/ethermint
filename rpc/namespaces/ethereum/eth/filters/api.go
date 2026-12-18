@@ -42,9 +42,9 @@ type FilterAPI interface {
 	NewBlockFilter() rpc.ID
 	NewFilter(criteria filters.FilterCriteria) (rpc.ID, error)
 	GetFilterChanges(id rpc.ID) (interface{}, error)
-	GetFilterLogs(ctx context.Context, id rpc.ID) ([]*ethtypes.Log, error)
+	GetFilterLogs(ctx context.Context, id rpc.ID) ([]*types.RPCLog, error)
 	UninstallFilter(id rpc.ID) bool
-	GetLogs(ctx context.Context, crit filters.FilterCriteria) ([]*ethtypes.Log, error)
+	GetLogs(ctx context.Context, crit filters.FilterCriteria) ([]*types.RPCLog, error)
 }
 
 // Backend defines the methods requided by the PublicFilterAPI backend
@@ -53,9 +53,10 @@ type Backend interface {
 	HeaderByNumber(blockNum types.BlockNumber) (*ethtypes.Header, error)
 	HeaderByHash(blockHash common.Hash) (*ethtypes.Header, error)
 	TendermintBlockByHash(hash common.Hash) (*coretypes.ResultBlock, error)
+	BlockTimesByRange(minHeight, maxHeight int64) map[int64]time.Time
 	TendermintBlockResultByNumber(height *int64) (*coretypes.ResultBlockResults, error)
-	GetLogs(blockHash common.Hash) ([][]*ethtypes.Log, error)
-	GetLogsByHeight(*int64) ([][]*ethtypes.Log, error)
+	GetLogs(blockHash common.Hash) ([][]*types.RPCLog, error)
+	GetLogsByHeight(*int64) ([][]*types.RPCLog, error)
 	BlockBloom(blockRes *coretypes.ResultBlockResults) (ethtypes.Bloom, error)
 
 	BloomStatus() (uint64, uint64)
@@ -67,6 +68,36 @@ type Backend interface {
 
 // consider a filter inactive if it has not been polled for within deadline
 var deadline = 5 * time.Minute
+
+const (
+	// MaxTopics is the number of topic positions an EVM log can carry (LOG0..LOG4).
+	MaxTopics = 4
+	// MaxLogQueryEntries caps each address list and topic position. It mirrors go-ethereum's
+	// default LogQueryLimit, not imported because eth/ethconfig drags in miner and txpool.
+	MaxLogQueryEntries = 1000
+)
+
+var (
+	errExceedMaxTopics         = &types.InvalidParamsError{Message: "exceed max topics"}
+	errExceedAddressQueryLimit = &types.InvalidParamsError{Message: "exceed max addresses"}
+	errExceedTopicQueryLimit   = &types.InvalidParamsError{Message: "exceed max topics per search position"}
+)
+
+// ValidateCriteria rejects address and topic lists too large to scan per block.
+func ValidateCriteria(crit filters.FilterCriteria) error {
+	if len(crit.Topics) > MaxTopics {
+		return errExceedMaxTopics
+	}
+	if len(crit.Addresses) > MaxLogQueryEntries {
+		return errExceedAddressQueryLimit
+	}
+	for _, sub := range crit.Topics {
+		if len(sub) > MaxLogQueryEntries {
+			return errExceedTopicQueryLimit
+		}
+	}
+	return nil
+}
 
 // filter is a helper struct that holds meta information over the filter type
 // and associated subscription in the event system.
@@ -165,6 +196,8 @@ func (api *PublicFilterAPI) NewBlockFilter() rpc.ID {
 	}
 
 	id := rpc.NewID()
+	// Panics on subscribe failure so geth's handler recovery returns an error; this
+	// signature has no error to return, and an error string would pass as a filter ID.
 	_, offset := api.events.HeaderStream().ReadNonBlocking(-1)
 	api.filters[id] = &filter{
 		typ:      filters.BlocksSubscription,
@@ -189,6 +222,10 @@ func (api *PublicFilterAPI) NewBlockFilter() rpc.ID {
 //
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_newfilter
 func (api *PublicFilterAPI) NewFilter(criteria filters.FilterCriteria) (rpc.ID, error) {
+	if err := ValidateCriteria(criteria); err != nil {
+		return rpc.ID(""), err
+	}
+
 	api.filtersMu.Lock()
 	defer api.filtersMu.Unlock()
 
@@ -202,8 +239,12 @@ func (api *PublicFilterAPI) NewFilter(criteria filters.FilterCriteria) (rpc.ID, 
 		return rpc.ID(""), &types.InvalidParamsError{Message: "invalid block range params"}
 	}
 
+	logStream, err := api.events.TryLogStream()
+	if err != nil {
+		return rpc.ID(""), fmt.Errorf("error creating filter: %w", err)
+	}
 	id := rpc.NewID()
-	_, offset := api.events.LogStream().ReadNonBlocking(-1)
+	_, offset := logStream.ReadNonBlocking(-1)
 	api.filters[id] = &filter{
 		typ:      filters.LogsSubscription,
 		deadline: time.NewTimer(deadline),
@@ -217,7 +258,11 @@ func (api *PublicFilterAPI) NewFilter(criteria filters.FilterCriteria) (rpc.ID, 
 // GetLogs returns logs matching the given argument that are stored within the state.
 //
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_getlogs
-func (api *PublicFilterAPI) GetLogs(ctx context.Context, crit filters.FilterCriteria) ([]*ethtypes.Log, error) {
+func (api *PublicFilterAPI) GetLogs(ctx context.Context, crit filters.FilterCriteria) ([]*types.RPCLog, error) {
+	if err := ValidateCriteria(crit); err != nil {
+		return nil, err
+	}
+
 	var filter *Filter
 	if crit.BlockHash != nil {
 		// Block filter requested, construct a single-shot filter
@@ -263,7 +308,7 @@ func (api *PublicFilterAPI) UninstallFilter(id rpc.ID) bool {
 // If the filter could not be found an empty array of logs is returned.
 //
 // https://github.com/ethereum/wiki/wiki/JSON-RPC#eth_getfilterlogs
-func (api *PublicFilterAPI) GetFilterLogs(ctx context.Context, id rpc.ID) ([]*ethtypes.Log, error) {
+func (api *PublicFilterAPI) GetFilterLogs(ctx context.Context, id rpc.ID) ([]*types.RPCLog, error) {
 	api.filtersMu.Lock()
 	f, found := api.filters[id]
 	api.filtersMu.Unlock()
@@ -356,8 +401,8 @@ func (api *PublicFilterAPI) GetFilterChanges(id rpc.ID) (interface{}, error) {
 		return hashes, nil
 	case filters.LogsSubscription:
 		var (
-			logs  []*ethtypes.Log
-			chunk []*ethtypes.Log
+			logs  []*types.RPCLog
+			chunk []*types.RPCLog
 		)
 		for {
 			chunk, f.offset = api.events.LogStream().ReadNonBlocking(f.offset)

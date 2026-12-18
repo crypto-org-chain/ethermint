@@ -1,18 +1,29 @@
 package eth
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"testing"
+	"time"
 
+	abci "github.com/cometbft/cometbft/abci/types"
+	tmrpctypes "github.com/cometbft/cometbft/rpc/core/types"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/gogoproto/proto"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 
 	"cosmossdk.io/log/v2"
 
 	"github.com/evmos/ethermint/rpc/backend"
 	rpctypes "github.com/evmos/ethermint/rpc/types"
+	ethermint "github.com/evmos/ethermint/types"
+	evmtypes "github.com/evmos/ethermint/x/evm/types"
 )
 
 type testBackend struct {
@@ -23,6 +34,40 @@ type testBackend struct {
 
 func (b testBackend) NextBaseFee() (*big.Int, error) {
 	return b.baseFee, b.err
+}
+
+type syncTestBackend struct {
+	backend.EVMBackend
+	gotTimeoutMs *uint64
+	err          error
+}
+
+func (b *syncTestBackend) SendRawTransactionSync(_ context.Context, _ hexutil.Bytes, timeoutMs *uint64) (map[string]interface{}, error) {
+	b.gotTimeoutMs = timeoutMs
+	return nil, b.err
+}
+
+func TestSendRawTransactionSyncJSONRPC(t *testing.T) {
+	hash := common.HexToHash("0x01")
+	be := &syncTestBackend{err: rpctypes.NewReceiptWaitTimeoutError(hash, time.Second)}
+	srv := rpc.NewServer()
+	require.NoError(t, srv.RegisterName("eth", NewPublicAPI(log.NewNopLogger(), be)))
+	defer srv.Stop()
+	client := rpc.DialInProc(srv)
+	defer client.Close()
+
+	var res map[string]interface{}
+	err := client.Call(&res, "eth_sendRawTransactionSync", hexutil.Bytes{0x01}, json.RawMessage("5000"))
+
+	require.NotNil(t, be.gotTimeoutMs, "EIP-7966 timeout is a JSON number")
+	require.Equal(t, uint64(5000), *be.gotTimeoutMs)
+
+	var rpcErr rpc.Error
+	require.True(t, errors.As(err, &rpcErr))
+	require.Equal(t, rpctypes.ErrCodeReceiptWaitTimeout, rpcErr.ErrorCode())
+	var dataErr rpc.DataError
+	require.True(t, errors.As(err, &dataErr))
+	require.Equal(t, hash.Hex(), dataErr.ErrorData())
 }
 
 func TestPublicAPIBaseFee(t *testing.T) {
@@ -107,4 +152,52 @@ func TestBlockNrOrHashOrLatest(t *testing.T) {
 		require.Equal(t, hash, *result.BlockHash)
 		require.Nil(t, result.BlockNumber)
 	})
+}
+
+// txLogsBackend serves a single tx with one log, at height txLogsHeight.
+type txLogsBackend struct {
+	backend.EVMBackend
+	t                *testing.T
+	blockTimeQueries int
+}
+
+const (
+	txLogsHeight      = int64(10)
+	txLogsBlockTimeMs = int64(1700000000123)
+)
+
+func (b *txLogsBackend) GetTxByEthHash(common.Hash) (*ethermint.TxResult, error) {
+	return &ethermint.TxResult{Height: txLogsHeight}, nil
+}
+
+func (b *txLogsBackend) TendermintBlockResultByNumber(*int64) (*tmrpctypes.ResultBlockResults, error) {
+	anyVal, err := codectypes.NewAnyWithValue(&evmtypes.MsgEthereumTxResponse{
+		Logs: []*evmtypes.Log{{Data: []byte("data")}},
+	})
+	require.NoError(b.t, err)
+	data, err := proto.Marshal(&sdk.TxMsgData{MsgResponses: []*codectypes.Any{anyVal}})
+	require.NoError(b.t, err)
+	return &tmrpctypes.ResultBlockResults{
+		Height:     txLogsHeight,
+		TxsResults: []*abci.ExecTxResult{{Data: data}},
+	}, nil
+}
+
+func (b *txLogsBackend) BlockTimeByHeight(height int64) time.Time {
+	b.blockTimeQueries++
+	require.Equal(b.t, txLogsHeight, height)
+	return time.UnixMilli(txLogsBlockTimeMs)
+}
+
+func TestGetTransactionLogsBlockTimestamp(t *testing.T) {
+	b := &txLogsBackend{t: t}
+	api := NewPublicAPI(log.NewNopLogger(), b)
+
+	logs, err := api.GetTransactionLogs(common.Hash{})
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+	require.Equal(t, uint64(txLogsHeight), logs[0].BlockNumber)
+	require.Equal(t, uint64(txLogsBlockTimeMs/1000), logs[0].BlockTimestamp)
+	require.Equal(t, hexutil.Uint64(txLogsBlockTimeMs), *logs[0].BlockTimestampMs)
+	require.Equal(t, 1, b.blockTimeQueries)
 }
