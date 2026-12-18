@@ -34,6 +34,7 @@ jobs:
       - run: scripts/dependabot/check_test.sh
         if: env.GIT_DIFF
       - name: Check auto-merge modules are test-only
+        # The default shell has no pipefail, so a failing go list would pass.
         shell: bash
         run: go list -deps -f '{{with .Module}}{{.Path}}{{end}}' ./... | scripts/dependabot/check.sh unlinked
         if: env.GIT_DIFF
