@@ -420,15 +420,6 @@ func (k Keeper) DeleteHeaderHash(ctx sdk.Context, height uint64) {
 }
 
 func (k *Keeper) AddPreinstalls(ctx sdk.Context, preinstalls []types.Preinstall) error {
-	// Checked for all targets before any is written, so a policy refusal leaves no partial writes.
-	if k.preinstallAddressPolicy != nil {
-		for _, preinstall := range preinstalls {
-			if err := k.preinstallAddressPolicy(ctx, common.HexToAddress(preinstall.Address)); err != nil {
-				return err
-			}
-		}
-	}
-
 	for _, preinstall := range preinstalls {
 		address := common.HexToAddress(preinstall.Address)
 		accAddress := sdk.AccAddress(address.Bytes())
@@ -442,6 +433,12 @@ func (k *Keeper) AddPreinstalls(ctx sdk.Context, preinstalls []types.Preinstall)
 		if address == ethparams.SystemAddress {
 			return errorsmod.Wrapf(types.ErrInvalidPreinstall,
 				"preinstall %s, address %s is the system address", preinstall.Name, preinstall.Address)
+		}
+
+		if k.preinstallAddressPolicy != nil {
+			if err := k.preinstallAddressPolicy(ctx, address); err != nil {
+				return err
+			}
 		}
 
 		// check that the address does not conflict with the precompiles

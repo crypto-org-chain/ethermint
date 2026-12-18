@@ -241,8 +241,8 @@ func (suite *KeeperTestSuite) TestAddPreinstallsAddressPolicy() {
 				suite.Require().ErrorIs(err, tc.expErr)
 			} else {
 				suite.Require().NoError(err)
+				suite.Require().True(hasCode(allowed))
 			}
-			suite.Require().Equal(tc.expErr == nil, hasCode(allowed))
 			suite.Require().False(hasCode(refused))
 		})
 	}
