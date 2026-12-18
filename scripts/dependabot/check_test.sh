@@ -213,6 +213,7 @@ updates:
   ignore:
   - dependency-name: google.golang.org/grpc
 EOF2
+printf 'version: 2\nupdates:\n  a: {package-ecosystem: gomod, directory: /, ignore: [{dependency-name: google.golang.org/grpc}]}\n' > "$tmp/map.yml"
 dependabot_yml malformed '- package-ecosystem: gomod
   ignore: [dependency-name: google.golang.org/grpc'
 expect "replaced-ignored: replaced module ignored" pass "" replaced-ignored "$tmp/replace.mod" "$tmp/ignored.yml"
@@ -226,6 +227,7 @@ expect "replaced-ignored: only some versions ignored" hold "" replaced-ignored "
 expect "replaced-ignored: ignored for another branch" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/branch.yml"
 expect "replaced-ignored: directories as a string" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/string-directories.yml"
 expect "replaced-ignored: ignored in a second document" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/documents.yml"
+expect "replaced-ignored: updates as a map" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/map.yml"
 expect "replaced-ignored: malformed yaml" hold "" replaced-ignored "$tmp/replace.mod" "$tmp/malformed.yml"
 expect "replaced-ignored: no replaces" pass "" replaced-ignored "$tmp/base.mod" "$tmp/missing.yml"
 
