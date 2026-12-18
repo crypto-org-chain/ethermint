@@ -1,10 +1,14 @@
 version: 2
+# Patch updates auto-merge without human review (dependabot-update-all.yml), so every ecosystem
+# lets fresh releases age before a version update; security updates skip the cooldown.
 updates:
 - package-ecosystem: github-actions
   directory: "/"
   schedule:
     interval: daily
     time: "10:00"
+  cooldown:
+    default-days: 3
   open-pull-requests-limit: 5
   labels:
   - dependencies
@@ -17,16 +21,21 @@ updates:
   schedule:
     interval: daily
     time: "10:00"
+  cooldown:
+    default-days: 3
   open-pull-requests-limit: 5
   groups:
     docker:
       patterns:
       - "*"
+# Other Go modules stay ungrouped, since a grouped Go PR never auto-merges.
 - package-ecosystem: gomod
   directory: "/"
   schedule:
     interval: daily
     time: "10:00"
+  cooldown:
+    default-days: 3
   open-pull-requests-limit: 10
   groups:
     cosmos-sdk:
@@ -36,7 +45,3 @@ updates:
     otel:
       patterns:
       - "go.opentelemetry.io/*"
-    gomod-minor-patch:
-      update-types:
-      - minor
-      - patch
