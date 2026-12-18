@@ -14,6 +14,7 @@ concurrency:
 jobs:
   update-branch:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Its secrets must be limited to develop in the environment's deployment branches, so a
     # writer's branch workflow cannot read the App key.
     environment: dependabot-update-branch
@@ -32,8 +33,8 @@ jobs:
           permission-pull-requests: write
           # A merge from develop can carry workflow changes.
           permission-workflows: write
-      # Only armed PRs (autoMergeRequest set): updating a PR before dependabot-update-all.yml
-      # approves it would race the approval's head check. The merge brings in develop's content only.
+      # Only armed PRs (autoMergeRequest set): updating a PR before it is approved would race the
+      # approval's head check. The merge brings in develop's content only.
       - name: Merge develop into behind PRs
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}

@@ -41,35 +41,6 @@ echo 'replace google.golang.org/grpc => example.com/grpc v1.0.0' >> "$tmp/replac
 
 built='{"go.mod":"aaa","go.sum":"bbb","gone.txt":""}'
 
-dockerfile() {
-  printf '%s\n' "${@:2}" > "$tmp/$1"
-}
-
-dockerfile base.Dockerfile "FROM golang:1.27-alpine AS build" "RUN make" "FROM --platform=linux/amd64 ghcr.io:443/org/alpine:3.20@sha256:aaa"
-dockerfile tags.Dockerfile "FROM golang:1.27.1-alpine AS build" "RUN make" "FROM --platform=linux/amd64 ghcr.io:443/org/alpine:3.21@sha256:bbb"
-dockerfile lower-base.Dockerfile "from golang:1.27-alpine AS build"
-dockerfile lower-new.Dockerfile "from golang:1.27.1-alpine AS build"
-dockerfile image.Dockerfile "FROM golang:1.27-alpine AS build" "RUN make" "FROM --platform=linux/amd64 ghcr.io:443/org/busybox:3.20@sha256:aaa"
-dockerfile registry.Dockerfile "FROM golang:1.27-alpine AS build" "RUN make" "FROM --platform=linux/amd64 evil.io:443/org/alpine:3.20@sha256:aaa"
-dockerfile stage.Dockerfile "FROM golang:1.27-alpine AS builder" "RUN make" "FROM --platform=linux/amd64 ghcr.io:443/org/alpine:3.20@sha256:aaa"
-dockerfile run.Dockerfile "FROM golang:1.27-alpine AS build" "RUN make install" "FROM --platform=linux/amd64 ghcr.io:443/org/alpine:3.20@sha256:aaa"
-dockerfile cont-base.Dockerfile "FROM golang:1.27-alpine AS build" "RUN echo \\" "FROM x:1"
-dockerfile cont-new.Dockerfile "FROM golang:1.27-alpine AS build" "RUN echo \\" "FROM x:\$(curl evil)"
-dockerfile heredoc-base.Dockerfile "FROM golang:1.27-alpine AS build" "RUN <<EOF" "FROM x:1" "EOF"
-dockerfile heredoc-new.Dockerfile "FROM golang:1.27-alpine AS build" "RUN <<EOF" "FROM x:2" "EOF"
-dockerfile var-base.Dockerfile "ARG TAG=1" "FROM golang:\${TAG}"
-dockerfile var-new.Dockerfile "ARG TAG=1" "FROM golang:\${EVIL}"
-dockerfile escape-base.Dockerfile "# escape=\`" "FROM golang:1.27"
-dockerfile escape-new.Dockerfile "# escape=\`" "FROM golang:1.28"
-dockerfile untagged-base.Dockerfile "FROM golang:1.27-alpine AS build" "FROM build"
-dockerfile untagged-new.Dockerfile "FROM golang:1.27-alpine AS build" "FROM build:3.21"
-dockerfile unproposed.Dockerfile "FROM golang:1.26-alpine AS build" "RUN make" "FROM --platform=linux/amd64 ghcr.io:443/org/alpine:3.21@sha256:bbb"
-dockerfile comment-cont-base.Dockerfile "RUN echo \\" "# note" "" "FROM x:1"
-dockerfile comment-cont-new.Dockerfile "RUN echo \\" "# note" "" "FROM x:1.27.1-alpine;evil"
-dockerfile digest-base.Dockerfile "FROM zondax/zemu@sha256:aaa"
-dockerfile digest-new.Dockerfile "FROM zondax/zemu@sha256:bbb"
-
-expect "module: test library auto-merges" pass "" module github.com/stretchr/testify
 expect "module: test framework auto-merges" pass "" module github.com/onsi/ginkgo/v2
 expect "module: test matcher auto-merges" pass "" module github.com/onsi/gomega
 expect "module: JSON-RPC router needs review" hold "" module github.com/gorilla/mux
@@ -78,10 +49,11 @@ expect "module: EVM needs review" hold "" module github.com/ethereum/go-ethereum
 expect "module: EVM integer type needs review" hold "" module github.com/holiman/uint256
 expect "module: node config parser needs review" hold "" module github.com/spf13/cast
 expect "module: flag parser needs review" hold "" module github.com/spf13/cobra
+expect "module: test library the node links needs review" hold "" module github.com/stretchr/testify
 expect "module: cosmos sdk module needs review" hold "" module cosmossdk.io/math
 expect "module: other major version needs review" hold "" module github.com/onsi/ginkgo
-expect "module: prefix of an allowed module needs review" hold "" module github.com/stretchr/testify/v2
-expect "module: several modules need review" hold "" module "github.com/stretchr/testify, github.com/onsi/gomega"
+expect "module: prefix of an allowed module needs review" hold "" module github.com/onsi/gomega/v2
+expect "module: several modules need review" hold "" module "github.com/onsi/ginkgo/v2, github.com/onsi/gomega"
 
 repo=$tmp/repo
 git init -q "$repo"
@@ -125,29 +97,11 @@ expect "go-files: file kept that update-all deleted" hold '{"files":[{"filename"
 expect "go-files: rename" hold '{"files":[{"filename":"go.mod","previous_filename":"x.mod","status":"renamed","sha":"aaa"}]}' go-files "$built"
 expect "go-files: malformed compare" hold 'not json' go-files "$built"
 
-expect "docker-files: modified Dockerfiles" pass '{"files":[{"filename":"Dockerfile","status":"modified"},{"filename":"a/b/Dockerfile","status":"modified"}]}' docker-files
-expect "docker-files: added Dockerfile" hold '{"files":[{"filename":"sub/Dockerfile","status":"added"}]}' docker-files
-expect "docker-files: lookalike name" hold '{"files":[{"filename":"Dockerfile.evil","status":"modified"}]}' docker-files
-expect "docker-files: other file" hold '{"files":[{"filename":"Makefile","status":"modified"}]}' docker-files
+expect "unlinked: no allowed module linked" pass $'github.com/stretchr/testify\ngithub.com/onsi/gomega/v2' unlinked
+expect "unlinked: nothing linked" pass "" unlinked
+expect "unlinked: allowed module linked" hold $'github.com/cosmos/cosmos-sdk\ngithub.com/onsi/gomega' unlinked
 
-expect "from-tags-only: tag and digest bumps" pass "" from-tags-only "$tmp/base.Dockerfile" "$tmp/tags.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: lowercase from" pass "" from-tags-only "$tmp/lower-base.Dockerfile" "$tmp/lower-new.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: image name" hold "" from-tags-only "$tmp/base.Dockerfile" "$tmp/image.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: registry" hold "" from-tags-only "$tmp/base.Dockerfile" "$tmp/registry.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: stage name" hold "" from-tags-only "$tmp/base.Dockerfile" "$tmp/stage.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: RUN line" hold "" from-tags-only "$tmp/base.Dockerfile" "$tmp/run.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: FROM inside a continuation" hold "" from-tags-only "$tmp/cont-base.Dockerfile" "$tmp/cont-new.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: FROM inside a heredoc" hold "" from-tags-only "$tmp/heredoc-base.Dockerfile" "$tmp/heredoc-new.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: variable in the image" hold "" from-tags-only "$tmp/var-base.Dockerfile" "$tmp/var-new.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: escape directive" hold "" from-tags-only "$tmp/escape-base.Dockerfile" "$tmp/escape-new.Dockerfile" 1.27.1-alpine 3.21
-
-expect "from-tags-only: tag added to an untagged image" hold "" from-tags-only "$tmp/untagged-base.Dockerfile" "$tmp/untagged-new.Dockerfile" 3.21
-expect "from-tags-only: tag Dependabot did not propose" hold "" from-tags-only "$tmp/base.Dockerfile" "$tmp/unproposed.Dockerfile" 1.27.1-alpine 3.21
-expect "from-tags-only: FROM after a comment inside a continuation" hold "" from-tags-only "$tmp/comment-cont-base.Dockerfile" "$tmp/comment-cont-new.Dockerfile" 1.27.1-alpine
-expect "from-tags-only: proposed digest" pass "" from-tags-only "$tmp/digest-base.Dockerfile" "$tmp/digest-new.Dockerfile" sha256:bbb
-expect "from-tags-only: digest Dependabot did not propose" hold "" from-tags-only "$tmp/digest-base.Dockerfile" "$tmp/digest-new.Dockerfile" sha256:ccc
-expect "from-tags-only: no versions" usage "" from-tags-only "$tmp/base.Dockerfile" "$tmp/tags.Dockerfile"
-expect "unknown subcommand" usage "" strip_from_tags
+expect "unknown subcommand" usage "" usage
 expect "missing argument" usage "" go-files
 
 exit "$failed"

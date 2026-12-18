@@ -3,14 +3,11 @@
 # Every subcommand exits 0 only when the PR may auto-merge, so any error holds it.
 set -euo pipefail
 
-# Modules no production package links: test libraries. Anything the node links can reach the
-# EVM, ante handler, JSON-RPC, node config (cobra, pflag, cast) or genesis, even indirectly
-# (go-ethereum through ibc-go), so it waits for a human. testify still compiles into the binary
-# through cometbft and cosmos-sdk test helpers that no node code path calls.
+# Only modules no non-test package links (the unlinked subcommand checks this in CI): anything the
+# node links runs at least its package init, so it waits for a human.
 AUTO_MERGE_MODULES=(
   github.com/onsi/ginkgo/v2
   github.com/onsi/gomega
-  github.com/stretchr/testify
 )
 
 usage() {
@@ -19,8 +16,7 @@ usage: check.sh module NAME
        check.sh staged-files < GIT_DIFF_RAW_Z
        check.sh go-mod-scope NAME OLD_GO_MOD NEW_GO_MOD
        check.sh go-files EXPECTED_JSON < COMPARE_JSON
-       check.sh docker-files < COMPARE_JSON
-       check.sh from-tags-only OLD_DOCKERFILE NEW_DOCKERFILE VERSION...
+       check.sh unlinked < LINKED_MODULES
 EOF
   exit 2
 }
@@ -69,68 +65,15 @@ go-files() {
   fi
 }
 
-# The compare result (stdin) only modifies existing Dockerfiles.
-docker-files() {
-  local unexpected
-  unexpected=$(jq -r '.files[] |
-    select(.status != "modified" or (.filename | test("(^|/)Dockerfile$") | not)) | .filename')
-  if [ -n "$unexpected" ]; then
-    echo "not an existing Dockerfile: $unexpected" >&2
+# No module that may auto-merge is in the list of linked module paths (stdin, one per line).
+unlinked() {
+  local linked status=0
+  linked=$(grep -Fx -f <(printf '%s\n' "${AUTO_MERGE_MODULES[@]}")) || status=$?
+  [ "$status" -le 1 ] || return "$status"
+  if [ -n "$linked" ]; then
+    echo "linked by non-test packages, so not safe to auto-merge: $linked" >&2
     return 1
   fi
-}
-
-# Sets name, tag and digest from an image reference; has_tag and has_digest tell an empty tag from none.
-# shellcheck disable=SC2016 # awk source, expanded by awk
-SPLIT_REF='
-  function split_ref(s,   n, p, j) {
-    tag = digest = ""; has_tag = has_digest = 0
-    if (match(s, /@/)) { digest = substr(s, RSTART + 1); s = substr(s, 1, RSTART - 1); has_digest = 1 }
-    n = split(s, p, "/")
-    if (match(p[n], /:/)) { tag = substr(p[n], RSTART + 1); p[n] = substr(p[n], 1, RSTART - 1); has_tag = 1 }
-    name = p[1]; for (j = 2; j <= n; j++) name = name "/" p[j]
-  }
-  function image_field(   i) { for (i = 2; i <= NF && $i ~ /^--/; i++) {}; return i }'
-
-# Replaces each FROM image tag and digest with a marker, keeping flags, registry, name and stage.
-# Skips continuation lines and images with variables, and stops at the first heredoc or escape
-# directive, so a change there is compared raw. Comments and blank lines don't end a continuation.
-strip_from_tags() {
-  awk "$SPLIT_REF"'
-    /^#[ \t]*escape[ \t]*=/ { raw = 1 }
-    /<</ { raw = 1 }
-    !raw && !cont && toupper($1) == "FROM" {
-      i = image_field()
-      if (i <= NF && $i !~ /\$/) {
-        split_ref($i)
-        $i = name (has_tag ? ":T" : "") (has_digest ? "@D" : "")
-      }
-    }
-    /^[ \t]*(#|$)/ { print; next }
-    { cont = /\\[ \t\r]*$/; print }'
-}
-
-# The two Dockerfiles differ only in FROM image tags and digests, and each changed FROM line
-# uses a tag or digest from VERSION... (Dependabot's proposed versions).
-from-tags-only() {
-  if ! cmp -s <(strip_from_tags < "$1") <(strip_from_tags < "$2"); then
-    echo "changes more than FROM tags" >&2
-    return 1
-  fi
-  local versions
-  versions=$(printf '%s\n' "${@:3}")
-  # Lines differ only inside a FROM image, since the stripped files match.
-  VERSIONS=$versions awk "$SPLIT_REF"'
-    BEGIN { n = split(ENVIRON["VERSIONS"], v, "\n"); for (k = 1; k <= n; k++) if (v[k] != "") want[v[k]] }
-    NR == FNR { old[FNR] = $0; next }
-    $0 != old[FNR] {
-      i = image_field(); split_ref($i)
-      if (!(tag in want) && !(digest in want) && !(sub(/^sha256:/, "", digest) && digest in want)) {
-        print $i " is not a version Dependabot proposed" > "/dev/stderr"
-        bad = 1
-      }
-    }
-    END { exit bad }' "$1" "$2"
 }
 
 case "${1:-}" in
@@ -138,8 +81,7 @@ case "${1:-}" in
   staged-files) [ $# = 1 ] || usage ;;
   go-mod-scope) [ $# = 4 ] || usage ;;
   go-files) [ $# = 2 ] || usage ;;
-  docker-files) [ $# = 1 ] || usage ;;
-  from-tags-only) [ $# -ge 4 ] || usage ;;
+  unlinked) [ $# = 1 ] || usage ;;
   *) usage ;;
 esac
 "$@"

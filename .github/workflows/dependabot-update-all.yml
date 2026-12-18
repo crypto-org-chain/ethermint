@@ -2,8 +2,9 @@ name: Dependabot
 # Setup: APPROVER_APP_ID and APPROVER_APP_PRIVATE_KEY as Dependabot secrets only (an App with
 # contents and pull-requests write that may dismiss reviews); APP_ID and APP_PRIVATE_KEY (contents,
 # pull-requests and workflows write) in Dependabot secrets and in the develop-only
-# dependabot-update-branch environment; "Allow auto-merge" on. If a disarm job fails, disable
-# auto-merge and dismiss the App's approval on that PR by hand.
+# dependabot-update-branch environment; "Allow auto-merge" on; the develop ruleset dismisses stale
+# approvals on push, since a writer's push to an armed PR runs no disarm. If a disarm job fails,
+# disable auto-merge and dismiss the App's approval on that PR by hand.
 # No `reopened`: Dependabot reopening a PR runs on a branch tip it did not push.
 on:
   pull_request:
@@ -20,17 +21,15 @@ concurrency:
   group: dependabot-${{ github.event.pull_request.number }}-${{ github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]' }}
   cancel-in-progress: false
 
-env:
-  PR_TITLE: ${{ github.event.pull_request.title }}
-
 # Jobs that check out code use base.sha, never the PR, so only scripts already on develop run with a token.
 jobs:
-  # Gates every later job: only Dependabot-authored, same-repo branches. The actor checks also
-  # skip runs started by people, re-runs included, and by update-all's own commit: only
-  # Dependabot-triggered runs receive the Dependabot secrets.
+  # Gates every later job: only Dependabot-triggered runs get the Dependabot secrets, and only Go
+  # module branches, since a GitHub Actions bump edits this file's actions and would run them here.
   metadata:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: >
+      startsWith(github.event.pull_request.head.ref, 'dependabot/go_modules/') &&
       github.actor == 'dependabot[bot]' &&
       github.triggering_actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
@@ -42,7 +41,6 @@ jobs:
     outputs:
       package-ecosystem: ${{ steps.meta.outputs.package-ecosystem }}
       dependency-names: ${{ steps.meta.outputs.dependency-names }}
-      new-version: ${{ steps.meta.outputs.new-version }}
       updated-dependencies-json: ${{ steps.meta.outputs.updated-dependencies-json }}
       auto-merge: ${{ steps.policy.outputs.auto-merge }}
     defaults:
@@ -55,21 +53,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
-      # Patches only, and no GitHub Actions bumps: auto-merge would run the bumped action with
-      # the approver key before anyone reviewed it.
       - name: Decide whether to auto-merge
         id: policy
         env:
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
-          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
           DEPENDENCY: ${{ steps.meta.outputs.dependency-names }}
         run: |
           auto_merge=false
-          if [ "$UPDATE_TYPE" = version-update:semver-patch ]; then
-            case "$ECOSYSTEM" in
-              docker) auto_merge=true ;;
-              go_modules) scripts/dependabot/check.sh module "$DEPENDENCY" && auto_merge=true ;;
-            esac
+          if [ "$UPDATE_TYPE" = version-update:semver-patch ] && scripts/dependabot/check.sh module "$DEPENDENCY"; then
+            auto_merge=true
           fi
           [ "$auto_merge" = true ] || echo "::notice::$DEPENDENCY ($UPDATE_TYPE) waits for human review"
           echo "auto-merge=$auto_merge" >> "$GITHUB_OUTPUT"
@@ -78,6 +70,7 @@ jobs:
   # has to check that the PR holds exactly what this job built.
   update-all:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: metadata
     if: needs.metadata.outputs.package-ecosystem == 'go_modules'
     outputs:
@@ -150,6 +143,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           git add -A
           # Auto-merge requires exactly these blobs on the PR.
@@ -194,11 +188,13 @@ jobs:
           oid=$(gh api graphql --input "$tmp/request.json" --jq '.data.createCommitOnBranch.commit.oid')
           echo "oid=$oid" >> "$GITHUB_OUTPUT"
 
-  # The ruleset keeps approvals across pushes, so each Dependabot push first undoes what an earlier
-  # run armed; auto-merge arms again only if this push passes the checks.
+  # Each Dependabot push first undoes what an earlier run armed, even if metadata failed; auto-merge
+  # arms again only if this push passes the checks.
   disarm:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: metadata
+    if: ${{ !cancelled() && needs.metadata.result != 'skipped' }}
     defaults:
       run:
         shell: bash
@@ -241,14 +237,14 @@ jobs:
 
   auto-merge:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [metadata, update-all, disarm]
     if: >
       !cancelled() &&
       needs.disarm.result == 'success' &&
       needs.metadata.outputs.auto-merge == 'true' &&
-      ((needs.metadata.outputs.package-ecosystem == 'go_modules' &&
-        needs.update-all.result == 'success' && needs.update-all.outputs.in-scope == 'true') ||
-       (needs.metadata.outputs.package-ecosystem == 'docker' && needs.update-all.result == 'skipped'))
+      needs.update-all.result == 'success' &&
+      needs.update-all.outputs.in-scope == 'true'
     defaults:
       run:
         shell: bash
@@ -268,19 +264,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
-      # Commit authors can be forged through the API, so this checks the PR's content, not its
-      # commits. GitHub merges once the required checks pass. An App token, not GITHUB_TOKEN, so
-      # the merge triggers the push workflows on develop. dependabot-update-branch.yml keeps PRs
-      # armed here (autoMergeRequest set) up to date with develop.
+      # Checks the PR's content, not its commits, whose authors the API can forge. An App token,
+      # not GITHUB_TOKEN, so the merge triggers the push workflows on develop.
       - name: Approve and enable auto-merge
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          ECOSYSTEM: ${{ needs.metadata.outputs.package-ecosystem }}
           UPDATE_ALL_FILES: ${{ needs.update-all.outputs.files }}
-          DEPENDENCIES_JSON: ${{ needs.metadata.outputs.updated-dependencies-json }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ needs.update-all.outputs.oid || github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ needs.update-all.outputs.oid }}
         run: |
           # The PR head can lag a just-created API commit by a few seconds.
           for i in $(seq 12); do
@@ -295,38 +287,8 @@ jobs:
           # Compare lists at most 300 files.
           compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" --jq '
             if (.files | length) >= 300 then error("too many changed files") else . end |
-            {merge_base: .merge_base_commit.sha, files: [.files[] | {filename, status, sha, previous_filename}]}')
-          case "$ECOSYSTEM" in
-            go_modules)
-              scripts/dependabot/check.sh go-files "$UPDATE_ALL_FILES" <<< "$compare"
-              ;;
-            docker)
-              scripts/dependabot/check.sh docker-files <<< "$compare"
-              merge_base=$(jq -r .merge_base <<< "$compare")
-              versions=$(jq -r '.[].newVersion' <<< "$DEPENDENCIES_JSON")
-              mapfile -t versions <<< "$versions"
-              tmp=$(mktemp -d)
-              jq -r '.files[].filename' <<< "$compare" | while IFS= read -r f; do
-                for sha in "$merge_base" "$HEAD_SHA"; do
-                  gh api -H "Accept: application/vnd.github.raw" \
-                    "repos/$GITHUB_REPOSITORY/contents/$f?ref=$sha" > "$tmp/$sha"
-                done
-                scripts/dependabot/check.sh from-tags-only "$tmp/$merge_base" "$tmp/$HEAD_SHA" "${versions[@]}"
-              done
-              # Defense in depth: a writer can forge this author through the contents API.
-              foreign=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits" |
-                jq -rs 'add[] | select(.author.login != "dependabot[bot]" or
-                  .committer.login != "web-flow" or (.commit.verification.verified | not)) | .sha')
-              if [ -n "$foreign" ]; then
-                echo "commits not from Dependabot: $foreign" >&2
-                exit 1
-              fi
-              ;;
-            *)
-              echo "no auto-merge checks for $ECOSYSTEM" >&2
-              exit 1
-              ;;
-          esac
+            {files: [.files[] | {filename, status, sha, previous_filename}]}')
+          scripts/dependabot/check.sh go-files "$UPDATE_ALL_FILES" <<< "$compare"
           # Approve first: arming with --match-head-commit then fails if anyone pushed after the checks.
           review=$(gh api -X POST "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
             -f event=APPROVE -f commit_id="$HEAD_SHA" --jq .id)
