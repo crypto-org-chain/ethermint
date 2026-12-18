@@ -1,10 +1,14 @@
 version: 2
+# Fresh releases age before a version update, since some Go patches auto-merge and a bumped action
+# runs in CI before review; security updates skip the cooldown.
 updates:
 - package-ecosystem: github-actions
   directory: "/"
   schedule:
     interval: daily
     time: "10:00"
+  cooldown:
+    default-days: 3
   open-pull-requests-limit: 5
   labels:
   - dependencies
@@ -22,12 +26,23 @@ updates:
     docker:
       patterns:
       - "*"
+# Beyond these groups, Go modules get one PR each, since a PR for several modules never auto-merges.
 - package-ecosystem: gomod
   directory: "/"
   schedule:
     interval: daily
     time: "10:00"
+  cooldown:
+    default-days: 3
   open-pull-requests-limit: 10
+  # go.mod replaces these, so a bump of their require line builds nothing new.
+  ignore:
+  - dependency-name: github.com/99designs/keyring
+  - dependency-name: github.com/cometbft/cometbft
+  - dependency-name: github.com/cosmos/cosmos-sdk
+  - dependency-name: github.com/ethereum/go-ethereum
+  - dependency-name: github.com/gin-gonic/gin
+  - dependency-name: github.com/syndtr/goleveldb
   groups:
     cosmos-sdk:
       patterns:
@@ -36,7 +51,3 @@ updates:
     otel:
       patterns:
       - "go.opentelemetry.io/*"
-    gomod-minor-patch:
-      update-types:
-      - minor
-      - patch

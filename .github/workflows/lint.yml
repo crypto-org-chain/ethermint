@@ -11,6 +11,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  dependabot-scripts:
+    name: Check dependabot scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: technote-space/get-diff-action@v6.1.2
+        with:
+          PATTERNS: |
+            **/**.go
+            go.mod
+            go.sum
+            scripts/dependabot/**
+            .github/dependabot.yml
+            .github/workflows/lint.yml
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+        if: env.GIT_DIFF
+      - run: scripts/dependabot/check_test.sh
+        if: env.GIT_DIFF
+      # Each release OS, with no tags and with every tag the Makefile and .goreleaser.yml set; a file
+      # that needs some tags and excludes others is not covered. The default shell has no pipefail,
+      # so a failing go list would pass.
+      - name: Check auto-merge modules are test-only
+        shell: bash
+        run: |
+          for goos in linux darwin windows; do
+            for tags in "" "netgo ledger cgo gcc rocksdb rocksdb_build badgerdb boltdb"; do
+              CGO_ENABLED=1 GOOS=$goos go list -deps -tags "$tags" -f '{{with .Module}}{{.Path}}{{end}}' ./...
+            done
+          done | scripts/dependabot/check.sh unlinked
+        if: env.GIT_DIFF
+      - name: Check Dependabot ignores replaced modules
+        run: scripts/dependabot/check.sh replaced-ignored go.mod .github/dependabot.yml
+        if: env.GIT_DIFF
+
   golangci:
     name: Run golangci-lint
     runs-on: ubuntu-latest
