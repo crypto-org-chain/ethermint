@@ -14,6 +14,7 @@ import (
 	ethparams "github.com/ethereum/go-ethereum/params"
 	"github.com/evmos/ethermint/tests"
 	"github.com/evmos/ethermint/testutil"
+	"github.com/evmos/ethermint/x/evm"
 	evmtypes "github.com/evmos/ethermint/x/evm/types"
 	"github.com/stretchr/testify/suite"
 )
@@ -149,6 +150,23 @@ func (suite *ABCITestSuite) TestHistoryContractServesParentHashes() {
 
 	// geth writes hash(N) only when block N+1 starts, so calls on the latest state still see hash(N-window).
 	suite.Require().NoError(k.EndBlock(ctx))
+
+	// Genesis carries no legacy header hashes, so the export must hold hash(N) without changing the live state.
+	suite.Run("genesis export after block N", func() {
+		slot := common.BigToHash(new(big.Int).SetUint64(n % window))
+		var exported common.Hash
+		for _, acc := range evm.ExportGenesis(ctx, k, suite.App.AccountKeeper).Accounts {
+			if common.HexToAddress(acc.Address) != ethparams.HistoryStorageAddress {
+				continue
+			}
+			for _, st := range acc.Storage {
+				if common.HexToHash(st.Key) == slot {
+					exported = common.HexToHash(st.Value)
+				}
+			}
+		}
+		suite.Require().Equal(hashOf(n), exported)
+	})
 	assertServes("latest state after block N", ctx,
 		query{"eth_call", ethCall, oldest},
 		query{"eth_call", ethCall, n - 1},

@@ -378,8 +378,8 @@ func (k Keeper) historySlot(ctx sdk.Context, height uint64) common.Hash {
 	return slot
 }
 
-// SetHeaderHash stores the current block's hash in the legacy store, where it stays until
-// ProcessParentBlockHash moves it into the EIP-2935 contract at the start of the next block.
+// SetHeaderHash stores the current block's hash in the legacy store, where it stays until the next block
+// moves it into the EIP-2935 contract, or until pruned when there is no contract.
 func (k Keeper) SetHeaderHash(ctx sdk.Context) {
 	height, err := ethermint.SafeUint64(ctx.BlockHeight())
 	if err != nil {
@@ -388,9 +388,8 @@ func (k Keeper) SetHeaderHash(ctx sdk.Context) {
 	ctx.KVStore(k.storeKey).Set(types.GetHeaderHashKey(height), ctx.HeaderHash())
 }
 
-// ProcessParentBlockHash moves the parent block's hash from the legacy store into the EIP-2935 contract, as
-// geth's core.ProcessParentBlockHash writes it before the block's txs. It does nothing without the contract
-// or once the hash has moved.
+// ProcessParentBlockHash moves the parent block's hash from the legacy store into the EIP-2935 contract, as geth
+// does before a block's txs. EVM code that runs earlier in the block reads a stale slot. Repeat calls are no-ops.
 func (k Keeper) ProcessParentBlockHash(ctx sdk.Context) {
 	parent, err := ethermint.SafeUint64(ctx.BlockHeight() - 1)
 	if err != nil {

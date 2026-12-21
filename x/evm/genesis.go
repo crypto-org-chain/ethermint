@@ -91,6 +91,10 @@ func InitGenesis(
 
 // ExportGenesis exports genesis state of the EVM module
 func ExportGenesis(ctx sdk.Context, k *keeper.Keeper, ak types.AccountKeeper) *types.GenesisState {
+	// Genesis has no legacy header hashes, so export the contract as the next block would see it.
+	ctx, _ = ctx.CacheContext()
+	k.ProcessParentBlockHash(ctx.WithBlockHeight(ctx.BlockHeight() + 1))
+
 	var ethGenAccounts []types.GenesisAccount
 	ak.IterateAccounts(ctx, func(account sdk.AccountI) bool {
 		ethAccount, ok := account.(ethermint.EthAccountI)
