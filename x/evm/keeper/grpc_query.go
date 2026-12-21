@@ -534,6 +534,8 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 		k,
 		baseFee,
 		func(ctx sdk.Context, cfg *EVMConfig, traceConfig *types.TraceConfig) (*core.Message, error) {
+			// The replay runs on the parent block's state, so store the parent hash first, as geth's tracers do.
+			k.ProcessParentBlockHash(ctx)
 			signer := ethtypes.MakeSigner(cfg.ChainConfig, big.NewInt(ctx.BlockHeight()), uint64(ctx.BlockTime().Unix())) //#nosec G115
 			tracer, err := newTacer(&logger.Config{}, cfg.ChainConfig, cfg.TxConfig, traceConfig)
 			if err != nil {
@@ -612,6 +614,8 @@ func (k Keeper) TraceBlock(c context.Context, req *types.QueryTraceBlockRequest)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	// The replay runs on the parent block's state, so store the parent hash first, as geth's tracers do.
+	k.ProcessParentBlockHash(ctx)
 
 	cfg, err := k.EVMConfig(ctx, chainID, common.Hash{})
 	if err != nil {

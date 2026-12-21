@@ -125,12 +125,6 @@ func makeRandHeader(height uint64) tmtypes.Header {
 	return h
 }
 
-func (suite *StateTransitionTestSuite) registerHeader(header tmtypes.Header) {
-	suite.Ctx.WithBlockHeight(header.Height)
-	suite.Ctx.WithHeaderHash(header.Hash())
-	suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
-}
-
 func (suite *StateTransitionTestSuite) TestGetHashFn() {
 	height := uint64(evmtypes.DefaultHeaderHashNum + 2)
 	header := makeRandHeader(height)

@@ -33,6 +33,8 @@ func (k *Keeper) BeginBlock(ctx sdk.Context) error {
 	if err != nil {
 		panic(err)
 	}
+	// Before the prune, which deletes the parent's hash when HeaderHashNum is 1.
+	k.ProcessParentBlockHash(ctx)
 	if i := ctx.BlockHeight() - headerHashNum; i > 0 {
 		h, err := ethermint.SafeUint64(i)
 		if err != nil {
@@ -47,8 +49,7 @@ func (k *Keeper) BeginBlock(ctx sdk.Context) error {
 // KVStore. The EVM end block logic doesn't update the validator set, thus it returns
 // an empty slice.
 func (k *Keeper) EndBlock(ctx sdk.Context) error {
-	// Written after the block's txs, as EIP-2935 writes the parent hash before them: the contract serves
-	// height N-window from slot N % window, so writing hash(N) earlier exposes it to txs in block N.
+	// The EIP-2935 contract gets this hash only when the next block starts, as in geth.
 	k.SetHeaderHash(ctx)
 	k.CollectTxBloom(ctx)
 	k.RemoveParamsCache(ctx)
