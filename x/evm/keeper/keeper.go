@@ -373,7 +373,7 @@ func (k Keeper) historyStorageSlot(ctx sdk.Context, height uint64) (common.Hash,
 	return slot, true
 }
 
-// SetHeaderHash stores the hash of the current block header in the store.
+// SetHeaderHash stores the hash of the current block header in the store. Call it only after the block's txs.
 func (k Keeper) SetHeaderHash(ctx sdk.Context) {
 	height, err := ethermint.SafeUint64(ctx.BlockHeight())
 	if err != nil {
