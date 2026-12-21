@@ -1,5 +1,6 @@
 name: Dependabot
-# Setup: APP_CLIENT_ID and APP_PRIVATE_KEY (an App with contents write) as Dependabot secrets.
+# Setup: APP_CLIENT_ID (the App's client ID, not its App ID) and APP_PRIVATE_KEY as Dependabot secrets,
+# for an App installed on this repo with contents write.
 # No `reopened`: Dependabot reopening a PR runs on a branch tip it did not push.
 on:
   pull_request:
@@ -33,7 +34,7 @@ jobs:
     steps:
       - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         id: meta
-      # develop's scripts, never the PR's, run before the App token exists.
+      # develop's tree, never the PR's, so no PR code runs in this job.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -106,7 +107,7 @@ jobs:
             --arg repo "$GITHUB_REPOSITORY" \
             --arg branch "$GITHUB_HEAD_REF" \
             --arg head "$HEAD_SHA" \
-            --arg msg "$PR_TITLE: go mod tidy and gomod2nix" \
+            --arg msg "$PR_TITLE, go mod tidy and gomod2nix" \
             --slurpfile additions "$tmp/additions.jsonl" \
             --slurpfile deletions "$tmp/deletions.jsonl" \
             '{
