@@ -389,7 +389,7 @@ func (k Keeper) SetHeaderHash(ctx sdk.Context) {
 }
 
 // ProcessParentBlockHash moves the parent block's hash from the legacy store into the EIP-2935 contract, as geth
-// does before a block's txs. EVM code that runs earlier in the block reads a stale slot. Repeat calls are no-ops.
+// does before a block's txs. Call it before any EVM code of the block. It does nothing without the contract or once moved.
 func (k Keeper) ProcessParentBlockHash(ctx sdk.Context) {
 	parent, err := ethermint.SafeUint64(ctx.BlockHeight() - 1)
 	if err != nil {

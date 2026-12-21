@@ -151,7 +151,8 @@ func (suite *ABCITestSuite) TestHistoryContractServesParentHashes() {
 	// geth writes hash(N) only when block N+1 starts, so calls on the latest state still see hash(N-window).
 	suite.Require().NoError(k.EndBlock(ctx))
 
-	// Genesis carries no legacy header hashes, so the export must hold hash(N) without changing the live state.
+	// Genesis carries no legacy header hashes, so the export must hold hash(N); the checks after it show the live
+	// state is unchanged.
 	suite.Run("genesis export after block N", func() {
 		slot := common.BigToHash(new(big.Int).SetUint64(n % window))
 		var exported common.Hash
