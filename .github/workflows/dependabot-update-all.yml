@@ -269,7 +269,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ needs.update-all.outputs.oid }}
         run: |
-          # The scans ran on update-all's commit only after it became the head, so a mismatch is a later push.
+          # The scans are pull_request checks, so they exist on this commit only once it became the PR
+          # head; a mismatch is a later push.
           head=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
           if [ "$head" != "$HEAD_SHA" ]; then
             echo "PR head is $head, expected $HEAD_SHA" >&2

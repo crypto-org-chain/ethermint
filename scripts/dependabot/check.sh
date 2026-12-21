@@ -11,7 +11,8 @@ AUTO_MERGE_MODULES=(
   github.com/onsi/gomega
 )
 
-# Checks that must pass on the PR head before a Go update is approved, as APP_SLUG/CHECK_NAME.
+# Checks that must pass on the PR head before a Go update is approved, as APP_SLUG/CHECK_NAME. Each
+# must run on pull_request: the approval relies on its check existing only once the PR head moved.
 SCAN_CHECKS=(
   "github-actions/dependency-review"
   "socket-security/Socket Security: Pull Request Alerts"
