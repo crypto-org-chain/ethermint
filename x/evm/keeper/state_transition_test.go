@@ -154,6 +154,18 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 			common.BytesToHash(hash),
 		},
 		{
+			"header moved to the EIP-2935 contract",
+			height - 1,
+			func(height int64) {
+				k := suite.App.EvmKeeper
+				k.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash()))
+				k.ProcessParentBlockHash(suite.Ctx.WithBlockHeight(height + 1))
+				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height))
+				suite.Require().True(moved)
+			},
+			common.BytesToHash(hash),
+		},
+		{
 			"header before sdk50 found",
 			height - 1,
 			func(height int64) {
