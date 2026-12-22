@@ -53,6 +53,12 @@ const (
 	defaultTraceTimeout = 5 * time.Second
 )
 
+// Caps on trace timeout and StructLogger output; vars so tests can lower them.
+var (
+	maxTraceTimeout       = 30 * time.Second
+	maxTraceLimit   int32 = 256 << 20 // bytes of StructLogger output; 0 (unlimited) also gets this cap
+)
+
 // Account implements the Query/Account gRPC method
 func (k Keeper) Account(c context.Context, req *types.QueryAccountRequest) (*types.QueryAccountResponse, error) {
 	if req == nil {
@@ -537,7 +543,7 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 			// The replay runs on the parent block's state, so store the parent hash first, as geth's tracers do.
 			k.ProcessParentBlockHash(ctx)
 			signer := ethtypes.MakeSigner(cfg.ChainConfig, big.NewInt(ctx.BlockHeight()), uint64(ctx.BlockTime().Unix())) //#nosec G115
-			tracer, err := newTacer(&logger.Config{}, cfg.ChainConfig, cfg.TxConfig, traceConfig)
+			tracer, err := newTacer(&logger.Config{Limit: int(maxTraceLimit)}, cfg.ChainConfig, cfg.TxConfig, traceConfig)
 			if err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
@@ -768,7 +774,6 @@ func (k *Keeper) prepareTrace(
 		tracer    *tracers.Tracer
 		overrides *ethparams.ChainConfig
 		err       error
-		timeout   = defaultTraceTimeout
 	)
 
 	if traceConfig == nil {
@@ -784,20 +789,18 @@ func (k *Keeper) prepareTrace(
 		DisableStorage:   traceConfig.DisableStorage,
 		DisableStack:     traceConfig.DisableStack,
 		EnableReturnData: traceConfig.EnableReturnData,
-		Limit:            int(traceConfig.Limit),
+		Limit:            traceOutputLimit(traceConfig.Limit),
 		Overrides:        overrides,
+	}
+
+	timeout, err := traceTimeout(traceConfig.Timeout)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	tracer, err = newTacer(&logConfig, cfg.ChainConfig, txConfig, traceConfig)
 	if err != nil {
 		return nil, 0, status.Error(codes.Internal, err.Error())
-	}
-
-	// Define a meaningful timeout of a single transaction trace
-	if traceConfig.Timeout != "" {
-		if timeout, err = time.ParseDuration(traceConfig.Timeout); err != nil {
-			return nil, 0, status.Errorf(codes.InvalidArgument, "timeout value: %s", err.Error())
-		}
 	}
 
 	// Handle timeouts and RPC cancellations
@@ -846,6 +849,24 @@ func (k *Keeper) prepareTrace(
 	}
 
 	return &result, txConfig.LogIndex + uint(len(res.Logs)), nil
+}
+
+func traceTimeout(requested string) (time.Duration, error) {
+	if requested == "" {
+		return defaultTraceTimeout, nil
+	}
+	timeout, err := time.ParseDuration(requested)
+	if err != nil {
+		return 0, status.Errorf(codes.InvalidArgument, "timeout value: %s", err.Error())
+	}
+	return min(timeout, maxTraceTimeout), nil
+}
+
+func traceOutputLimit(requested int32) int {
+	if requested <= 0 || requested > maxTraceLimit {
+		return int(maxTraceLimit)
+	}
+	return int(requested)
 }
 
 // BaseFee implements the Query/BaseFee gRPC method

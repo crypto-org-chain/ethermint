@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"testing"
+	"time"
 
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -25,6 +26,7 @@ import (
 	"github.com/evmos/ethermint/tests"
 	"github.com/evmos/ethermint/testutil"
 	ethermint "github.com/evmos/ethermint/types"
+	"github.com/evmos/ethermint/x/evm/keeper"
 	"github.com/evmos/ethermint/x/evm/statedb"
 	"github.com/evmos/ethermint/x/evm/types"
 	evmtypes "github.com/evmos/ethermint/x/evm/types"
@@ -933,6 +935,46 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceCall_TimeoutAbortsEVM() {
 	})
 	suite.Require().Equal(codes.DeadlineExceeded, status.Code(err), err)
 	suite.Require().ErrorContains(err, "execution timeout")
+}
+
+func (suite *GRPCServerTestSuiteSuite) TestTraceCall_Caps() {
+	args, overrides := suite.loopCallArgs()
+	testCases := []struct {
+		name          string
+		timeoutCap    time.Duration
+		limitCap      int32
+		timeout       string
+		expCode       codes.Code
+		expStructLogs int
+	}{
+		{"timeout above the cap is clamped", time.Nanosecond, 256 << 20, "1h", codes.DeadlineExceeded, 0},
+		// The StructLogger stops once its output passes the limit, so it keeps one entry.
+		{"unset limit gets the output cap", 30 * time.Second, 1, "", codes.OK, 1},
+	}
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			defer keeper.SetTraceCapsForTest(tc.timeoutCap, tc.limitCap)()
+
+			res, err := suite.App.EvmKeeper.TraceCall(suite.Ctx, &types.QueryTraceCallRequest{
+				Args:            args,
+				GasCap:          100_000,
+				BlockNumber:     suite.Ctx.BlockHeight(),
+				BlockTime:       suite.Ctx.BlockTime(),
+				ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
+				TraceConfig:     &types.TraceConfig{Timeout: tc.timeout, StateOverrides: overrides},
+			})
+			suite.Require().Equal(tc.expCode, status.Code(err), err)
+			if err != nil {
+				return
+			}
+			var result struct {
+				StructLogs []json.RawMessage `json:"structLogs"`
+			}
+			suite.Require().NoError(json.Unmarshal(res.Data, &result))
+			suite.Require().Len(result.StructLogs, tc.expStructLogs)
+		})
+	}
 }
 
 func (suite *GRPCServerTestSuiteSuite) TestTraceBlock_TimeoutSkipsLaterTxs() {
