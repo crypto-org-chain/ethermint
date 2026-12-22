@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"sync"
 
 	tmrpcclient "github.com/cometbft/cometbft/rpc/client"
 	tmrpctypes "github.com/cometbft/cometbft/rpc/core/types"
@@ -132,8 +133,9 @@ func (b *Backend) GetBlockReceipts(blockNrOrHash rpctypes.BlockNumberOrHash) ([]
 	}
 
 	res := make([]map[string]interface{}, 0, len(entries))
+	baseFee := sync.OnceValues(func() (*big.Int, error) { return b.BaseFee(blockRes) })
 	for _, entry := range entries {
-		receipt, err := b.buildReceiptDirect(resBlock, blockRes, entry.txResult, entry.ethMsg)
+		receipt, err := b.buildReceiptDirect(resBlock, blockRes, entry.txResult, entry.ethMsg, baseFee)
 		if err != nil {
 			return nil, err
 		}

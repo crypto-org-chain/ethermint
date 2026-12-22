@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strconv"
 	"time"
 
 	tmlog "cosmossdk.io/log/v2"
@@ -19,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
+	ethparams "github.com/ethereum/go-ethereum/params"
 	"github.com/evmos/ethermint/indexer"
 	"github.com/evmos/ethermint/rpc/backend/mocks"
 	rpctypes "github.com/evmos/ethermint/rpc/types"
@@ -823,11 +825,7 @@ func (suite *BackendTestSuite) TestGetTransactionReceipt() {
 		{
 			"fail - Receipts do not match ",
 			func() {
-				var header metadata.MD
-				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
-				RegisterParams(queryClient, &header, 1)
-				RegisterParamsWithoutHeader(queryClient, 1)
 				RegisterBlock(client, 1, txBz)
 				// Block results must include ethereum_tx events so buildReceiptEntriesFromBlock
 				// can locate the tx; RegisterBlockResults (no events) is insufficient.
@@ -933,10 +931,6 @@ func (suite *BackendTestSuite) TestGetTransactionReceipt_IgnoresInterleavedCosmo
 	}
 
 	client := suite.backend.clientCtx.Client.(*mocks.Client)
-	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	var header metadata.MD
-	RegisterParamsWithoutHeader(queryClient, 1)
-	RegisterParams(queryClient, &header, 1)
 	blockTxs := []types.Tx{firstEthTxBz, bankTxBz, secondEthTxBz}
 	_, err = RegisterBlockMultipleTxs(client, 1, blockTxs)
 	suite.Require().NoError(err)
@@ -986,10 +980,6 @@ func (suite *BackendTestSuite) TestGetTransactionReceipt_LogsBlockTimestamp() {
 	}
 
 	client := suite.backend.clientCtx.Client.(*mocks.Client)
-	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	var header metadata.MD
-	RegisterParamsWithoutHeader(queryClient, 1)
-	RegisterParams(queryClient, &header, 1)
 	block := types.MakeBlock(1, []types.Tx{ethTxBz}, nil, nil)
 	block.ChainID = ChainID
 	block.Time = blockTime
@@ -1033,8 +1023,6 @@ func (suite *BackendTestSuite) TestGetTransactionReceipt_BlockScopedWhenIndexerO
 
 	client := suite.backend.clientCtx.Client.(*mocks.Client)
 	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	var header metadata.MD
-	RegisterParams(queryClient, &header, 1)
 	RegisterParamsWithoutHeader(queryClient, 1)
 	resBlock1, err := RegisterBlock(client, 1, txBz)
 	suite.Require().NoError(err)
@@ -1252,10 +1240,6 @@ func (suite *BackendTestSuite) TestGetBlockReceipts_BlockGasExceededWithoutIndex
 	msg2, txBz2 := suite.buildEthereumTxWithNonceAndGas(1, 35000)
 
 	client := suite.backend.clientCtx.Client.(*mocks.Client)
-	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	var header metadata.MD
-	RegisterParams(queryClient, &header, 1)
-	RegisterParamsWithoutHeader(queryClient, 1)
 	_, err := RegisterBlockMultipleTxs(client, 1, []types.Tx{txBz1, txBz2})
 	suite.Require().NoError(err)
 
@@ -1308,10 +1292,6 @@ func (suite *BackendTestSuite) TestGetBlockReceipts_IgnoresIndexerHashMismatch()
 	msgEthereumTx, txBz := suite.buildEthereumTxWithNonceAndGas(0, 45000)
 
 	client := suite.backend.clientCtx.Client.(*mocks.Client)
-	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	var header metadata.MD
-	RegisterParams(queryClient, &header, 1)
-	RegisterParamsWithoutHeader(queryClient, 1)
 	_, err := RegisterBlockMultipleTxs(client, 1, []types.Tx{txBz})
 	suite.Require().NoError(err)
 
@@ -1340,10 +1320,6 @@ func (suite *BackendTestSuite) TestGetBlockReceipts_ByHash() {
 	hash := common.HexToHash("0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef")
 
 	client := suite.backend.clientCtx.Client.(*mocks.Client)
-	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	var header metadata.MD
-	RegisterParams(queryClient, &header, 1)
-	RegisterParamsWithoutHeader(queryClient, 1)
 	RegisterBlockByHash(client, hash, txBz)
 
 	blockRes := &tmrpctypes.ResultBlockResults{
@@ -1371,7 +1347,6 @@ func (suite *BackendTestSuite) TestGetBlockReceipts_EmptyBlockNumberOrHashDefaul
 	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 	var header metadata.MD
 	RegisterParams(queryClient, &header, 1)
-	RegisterParamsWithoutHeader(queryClient, 1)
 	_, err := RegisterBlockMultipleTxs(client, 1, []types.Tx{txBz})
 	suite.Require().NoError(err)
 
@@ -1391,6 +1366,44 @@ func (suite *BackendTestSuite) TestGetBlockReceipts_EmptyBlockNumberOrHashDefaul
 	suite.Require().NoError(err)
 	suite.Require().Len(receipts, 1)
 	suite.Require().Equal(msgEthereumTx.Hash(), receipts[0]["transactionHash"])
+}
+
+func (suite *BackendTestSuite) TestGetBlockReceipts_QueriesBaseFeeOncePerBlock() {
+	const numTxs = 3
+	txs := make([]types.Tx, numTxs)
+	txResults := make([]*abci.ExecTxResult, numTxs)
+	for i := range numTxs {
+		msg, txBz := suite.buildDynamicFeeTxWithNonce(uint64(i))
+		txs[i] = txBz
+		txResults[i] = &abci.ExecTxResult{
+			GasUsed: int64(ethparams.TxGas),
+			Events: []abci.Event{{
+				Type: evmtypes.EventTypeEthereumTx,
+				Attributes: []abci.EventAttribute{
+					{Key: evmtypes.AttributeKeyEthereumTxHash, Value: msg.Hash().Hex()},
+					{Key: evmtypes.AttributeKeyTxIndex, Value: strconv.Itoa(i)},
+				},
+			}},
+		}
+	}
+
+	client := suite.backend.clientCtx.Client.(*mocks.Client)
+	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
+	_, err := RegisterBlockMultipleTxs(client, 1, txs)
+	suite.Require().NoError(err)
+	client.On("BlockResults", rpctypes.ContextWithHeight(1), mock.AnythingOfType("*int64")).
+		Return(&tmrpctypes.ResultBlockResults{Height: 1, TxsResults: txResults}, nil)
+	RegisterBaseFee(queryClient, sdkmath.NewInt(100))
+	suite.backend.indexer = nil
+
+	blockNum := rpctypes.BlockNumber(1)
+	receipts, err := suite.backend.GetBlockReceipts(rpctypes.BlockNumberOrHash{BlockNumber: &blockNum})
+	suite.Require().NoError(err)
+	suite.Require().Len(receipts, numTxs)
+	for _, receipt := range receipts {
+		suite.Require().Equal((*hexutil.Big)(big.NewInt(101)), receipt["effectiveGasPrice"])
+	}
+	queryClient.AssertNumberOfCalls(suite.T(), "BaseFee", 1)
 }
 
 func (suite *BackendTestSuite) TestGetRawReceipts() {
@@ -1569,9 +1582,6 @@ func (suite *BackendTestSuite) TestBuildReceiptDirect_SetCodeTxEffectiveGasPrice
 	msgSetCodeTx := suite.buildSetCodeTx()
 
 	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	var header metadata.MD
-	RegisterParams(queryClient, &header, 1)
-	RegisterParamsWithoutHeader(queryClient, 1)
 	RegisterBaseFee(queryClient, sdkmath.NewInt(1))
 
 	block := &tmrpctypes.ResultBlock{
@@ -1595,7 +1605,8 @@ func (suite *BackendTestSuite) TestBuildReceiptDirect_SetCodeTxEffectiveGasPrice
 		CumulativeGasUsed: 21000,
 	}
 
-	receipt, err := suite.backend.buildReceiptDirect(block, blockResults, txResult, msgSetCodeTx)
+	receipt, err := suite.backend.buildReceiptDirect(block, blockResults, txResult, msgSetCodeTx,
+		func() (*big.Int, error) { return suite.backend.BaseFee(blockResults) })
 	suite.Require().NoError(err)
 	suite.Require().Equal((*hexutil.Big)(big.NewInt(10001)), receipt["effectiveGasPrice"])
 }
@@ -1606,9 +1617,6 @@ func (suite *BackendTestSuite) TestBuildReceiptDirect_EIP1559_NilBaseFee() {
 	msgSetCodeTx := suite.buildSetCodeTx()
 
 	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	var header metadata.MD
-	RegisterParams(queryClient, &header, 1)
-	RegisterParamsWithoutHeader(queryClient, 1)
 	RegisterBaseFeeError(queryClient) // pruned node / disabled fee market
 
 	block := &tmrpctypes.ResultBlock{
@@ -1625,7 +1633,8 @@ func (suite *BackendTestSuite) TestBuildReceiptDirect_EIP1559_NilBaseFee() {
 		GasUsed: 21000, CumulativeGasUsed: 21000,
 	}
 
-	receipt, err := suite.backend.buildReceiptDirect(block, blockResults, txResult, msgSetCodeTx)
+	receipt, err := suite.backend.buildReceiptDirect(block, blockResults, txResult, msgSetCodeTx,
+		func() (*big.Int, error) { return suite.backend.BaseFee(blockResults) })
 	suite.Require().NoError(err)
 	_, present := receipt["effectiveGasPrice"]
 	suite.Require().False(present, "effectiveGasPrice must be omitted when baseFee is unavailable for EIP-1559 tx")
@@ -1813,7 +1822,7 @@ func (suite *BackendTestSuite) buildSetCodeTx() *evmtypes.MsgEthereumTx {
 }
 
 func (suite *BackendTestSuite) buildEthereumTxWithNonceAndGas(nonce uint64, gasLimit uint64) (*evmtypes.MsgEthereumTx, []byte) {
-	msgEthereumTx := evmtypes.NewTx(
+	return suite.signAndDecodeEthTx(evmtypes.NewTx(
 		suite.backend.chainID,
 		nonce,
 		&common.Address{},
@@ -1824,7 +1833,25 @@ func (suite *BackendTestSuite) buildEthereumTxWithNonceAndGas(nonce uint64, gasL
 		nil,
 		nil,
 		nil,
-	)
+	))
+}
+
+func (suite *BackendTestSuite) buildDynamicFeeTxWithNonce(nonce uint64) (*evmtypes.MsgEthereumTx, []byte) {
+	return suite.signAndDecodeEthTx(evmtypes.NewTx(
+		suite.backend.chainID,
+		nonce,
+		&common.Address{},
+		big.NewInt(0),
+		ethparams.TxGas,
+		nil,
+		big.NewInt(1000),
+		big.NewInt(1),
+		nil,
+		&ethtypes.AccessList{},
+	))
+}
+
+func (suite *BackendTestSuite) signAndDecodeEthTx(msgEthereumTx *evmtypes.MsgEthereumTx) (*evmtypes.MsgEthereumTx, []byte) {
 	msgEthereumTx.From = suite.signerAddress
 	err := msgEthereumTx.Sign(ethtypes.LatestSignerForChainID(suite.backend.chainID), suite.signer)
 	suite.Require().NoError(err)

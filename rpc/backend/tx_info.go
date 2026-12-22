@@ -301,7 +301,8 @@ func (b *Backend) buildReceiptFromBlock(
 	}
 	for i := range entries {
 		if entries[i].hash == hash {
-			return b.buildReceiptDirect(block, blockResults, entries[i].txResult, entries[i].ethMsg)
+			return b.buildReceiptDirect(block, blockResults, entries[i].txResult, entries[i].ethMsg,
+				func() (*big.Int, error) { return b.BaseFee(blockResults) })
 		}
 	}
 	return nil, nil
@@ -407,11 +408,13 @@ func (b *Backend) collectReceiptEntriesFromBlock(
 
 // buildReceiptDirect assembles the receipt map from resolved tx data.
 // Caller must set res.CumulativeGasUsed to the block-wide value.
+// blockBaseFee is called only for EIP-1559 style txs; callers building many receipts should memoize it.
 func (b *Backend) buildReceiptDirect(
 	block *tmrpctypes.ResultBlock,
 	blockResults *tmrpctypes.ResultBlockResults,
 	res *ethermint.TxResult,
 	ethMsg *evmtypes.MsgEthereumTx,
+	blockBaseFee func() (*big.Int, error),
 ) (map[string]interface{}, error) {
 	if res == nil || ethMsg == nil {
 		return nil, nil
@@ -440,12 +443,7 @@ func (b *Backend) buildReceiptDirect(
 	} else {
 		status = hexutil.Uint(ethtypes.ReceiptStatusSuccessful)
 	}
-	chainID, err := b.ChainID()
-	if err != nil {
-		return nil, err
-	}
-
-	from, err := ethMsg.GetSenderLegacy(ethtypes.LatestSignerForChainID(chainID.ToInt()))
+	from, err := ethMsg.GetSenderLegacy(ethtypes.LatestSignerForChainID(b.chainID))
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +546,7 @@ func (b *Backend) buildReceiptDirect(
 		txData.Type() == ethtypes.SetCodeTxType
 	if isEIP1559Tx {
 		var err error
-		baseFee, err = b.BaseFee(blockResults)
+		baseFee, err = blockBaseFee()
 		if err != nil {
 			// tolerate the error for pruned node.
 			b.logger.Error("fetch basefee failed, node is pruned?", "height", res.Height, "error", err)
