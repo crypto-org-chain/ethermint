@@ -541,11 +541,7 @@ func (b *Backend) ethHeaderFromBlockAndResults(
 	if err != nil {
 		b.logger.Debug("BlockBloom failed", "height", header.Height)
 	}
-	baseFee, err := b.BaseFee(blockRes)
-	if err != nil {
-		b.logger.Error("failed to fetch Base Fee from pruned block. Check node pruning configuration",
-			"height", header.Height, "error", err)
-	}
+	baseFee := b.baseFeeOrNil(blockRes)
 	validator, err := b.getValidatorAccount(&header)
 	if err != nil {
 		return nil, err
@@ -582,11 +578,7 @@ func (b *Backend) RPCBlockFromTendermintBlock(
 	if err != nil {
 		return nil, err
 	}
-	baseFee, err := b.BaseFee(blockRes)
-	if err != nil {
-		// handle the error for pruned node.
-		b.logger.Error("failed to fetch Base Fee from pruned block. Check node pruning configuration", "height", block.Height, "error", err)
-	}
+	baseFee := b.baseFeeOrNil(blockRes)
 
 	msgs, err := b.EthMsgsFromTendermintBlock(resBlock, blockRes)
 	if err != nil {
@@ -651,22 +643,13 @@ func (b *Backend) RPCBlockFromTendermintBlock(
 		}
 	}
 
-	gasLimit, err := rpctypes.BlockMaxGasFromConsensusParams(ctx, b.clientCtx, block.Height)
-	if err != nil {
-		b.logger.Error("failed to query consensus params", "error", err.Error())
-	}
-
-	gasUsed, err := computeGasUsed(blockRes)
+	gasLimit, gasUsed, err := b.blockGas(block.Height, blockRes)
 	if err != nil {
 		return nil, err
 	}
 
 	ethHeader := rpctypes.EthHeaderFromTendermint(block.Header, bloom, baseFee, validatorAccAddr)
-	gasLimitUint64, err := ethermint.SafeUint64(gasLimit)
-	if err != nil {
-		return nil, fmt.Errorf("failed to convert gas limit: %w", err)
-	}
-	ethHeader.GasLimit = gasLimitUint64
+	ethHeader.GasLimit = gasLimit
 	ethHeader.GasUsed = gasUsed
 
 	// Build an eth block so NewBlock derives TxHash from includedMsgs,
@@ -735,11 +718,7 @@ func (b *Backend) EthBlockFromTendermintBlock(
 		b.logger.Debug("BlockBloom failed", "height", height)
 	}
 
-	baseFee, err := b.BaseFee(blockRes)
-	if err != nil {
-		// handle error for pruned node and log
-		b.logger.Error("failed to fetch Base Fee from pruned block. Check node pruning configuration", "height", height, "error", err)
-	}
+	baseFee := b.baseFeeOrNil(blockRes)
 	validator, err := b.getValidatorAccount(&resBlock.Block.Header)
 	if err != nil {
 		return nil, err

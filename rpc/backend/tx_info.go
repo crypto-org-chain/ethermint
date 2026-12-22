@@ -100,11 +100,7 @@ func (b *Backend) GetTransactionByHash(txHash common.Hash) (*rpctypes.RPCTransac
 	if err != nil {
 		return nil, err
 	}
-	baseFee, err := b.BaseFee(blockRes)
-	if err != nil {
-		// handle the error for pruned node.
-		b.logger.Error("failed to fetch Base Fee from pruned block. Check node pruning configuration", "height", blockRes.Height, "error", err)
-	}
+	baseFee := b.baseFeeOrNil(blockRes)
 	return rpctypes.NewTransactionFromMsg(
 		msg,
 		common.BytesToHash(block.Block.Hash()),
@@ -779,11 +775,7 @@ func (b *Backend) GetTransactionByBlockAndIndex(block *tmrpctypes.ResultBlock, i
 		msg = ethMsgs[i]
 	}
 
-	baseFee, err := b.BaseFee(blockRes)
-	if err != nil {
-		// handle the error for pruned node.
-		b.logger.Error("failed to fetch Base Fee from pruned block. Check node pruning configuration", "height", block.Block.Height, "error", err)
-	}
+	baseFee := b.baseFeeOrNil(blockRes)
 
 	height, err := ethermint.SafeUint64(block.Block.Height)
 	if err != nil {

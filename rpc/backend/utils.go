@@ -170,11 +170,12 @@ func (b *Backend) processBlock(
 	targetOneFeeHistory *types.OneFeeHistory,
 ) error {
 	blockHeight := tendermintBlock.Block.Height
-	blockBaseFee, err := b.BaseFee(tendermintBlockResult)
-	if err != nil || blockBaseFee == nil {
-		targetOneFeeHistory.BaseFee = big.NewInt(0)
-	} else {
+	var blockBaseFee *big.Int
+	if baseFee, ok := (*ethBlock)["baseFeePerGas"].(*hexutil.Big); ok && baseFee != nil {
+		blockBaseFee = baseFee.ToInt()
 		targetOneFeeHistory.BaseFee = blockBaseFee
+	} else {
+		targetOneFeeHistory.BaseFee = big.NewInt(0)
 	}
 	cfg := b.ChainConfig()
 	// set gas used ratio
@@ -191,12 +192,7 @@ func (b *Backend) processBlock(
 	if cfg.IsLondon(big.NewInt(blockHeight + 1)) {
 		var header ethtypes.Header
 		header.Number = new(big.Int).SetInt64(blockHeight)
-		baseFee, ok := (*ethBlock)["baseFeePerGas"].(*hexutil.Big)
-		if !ok || baseFee == nil {
-			header.BaseFee = big.NewInt(0)
-		} else {
-			header.BaseFee = baseFee.ToInt()
-		}
+		header.BaseFee = targetOneFeeHistory.BaseFee
 		header.GasLimit = uint64(gasLimitUint64)
 		header.GasUsed = uint64(gasUsed)
 		ctx := types.ContextWithHeight(blockHeight)
