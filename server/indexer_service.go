@@ -48,6 +48,8 @@ type EVMIndexerService struct {
 	txIdxr   ethermint.EVMTxIndexer
 	client   rpcclient.Client
 	allowGap bool
+	// errorBackoff is ErrorBackoffDuration, overridable so tests can tell an interruptible backoff from a sleep.
+	errorBackoff time.Duration
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -62,12 +64,13 @@ func NewEVMIndexerService(
 ) *EVMIndexerService {
 	ctx, cancel := context.WithCancel(context.Background())
 	is := &EVMIndexerService{
-		txIdxr:   txIdxr,
-		client:   client,
-		allowGap: allowGap,
-		ctx:      ctx,
-		cancel:   cancel,
-		done:     make(chan struct{}),
+		txIdxr:       txIdxr,
+		client:       client,
+		allowGap:     allowGap,
+		errorBackoff: ErrorBackoffDuration,
+		ctx:          ctx,
+		cancel:       cancel,
+		done:         make(chan struct{}),
 	}
 	is.BaseService = *service.NewBaseService(nil, ServiceName, is)
 	return is
@@ -192,7 +195,7 @@ func (eis *EVMIndexerService) run(headers <-chan ctypes.ResultEvent, latestBlock
 			select {
 			case <-eis.ctx.Done():
 				return
-			case <-time.After(ErrorBackoffDuration):
+			case <-time.After(eis.errorBackoff):
 			}
 		}
 	}

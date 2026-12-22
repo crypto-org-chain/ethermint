@@ -186,8 +186,8 @@ func TestKVIndexer(t *testing.T) {
 
 type blockingGetDB struct {
 	*dbm.MemDB
-	inGet        chan struct{}
-	release      chan struct{}
+	inGet           chan struct{}
+	release         chan struct{}
 	getsInFlight    atomic.Int32
 	closedDuringGet atomic.Bool
 }

@@ -513,6 +513,7 @@ func TestWebsocketsServerStartBindError(t *testing.T) {
 		s := &websocketsServer{
 			wsAddr: "127.0.0.1:0", // ephemeral free port
 			logger: log.NewNopLogger(),
+			proxy:  newProxyClient(0),
 		}
 		require.NoError(t, s.Start())
 		// Stop() unwinds the serve goroutine so it doesn't leak
@@ -830,7 +831,8 @@ func TestServeHTTP_PingPong(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestPubSubServer(nil)
-			s.pingInterval = 100 * time.Millisecond
+			// Leaves a pong 500ms of slack on a loaded runner before the 1s idle deadline.
+			s.pingInterval = 500 * time.Millisecond
 			served := make(chan struct{})
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer close(served)
@@ -866,8 +868,8 @@ func TestServeHTTP_PingPong(t *testing.T) {
 					}
 				}
 			}()
-			// Several idle read deadlines (two ping intervals each) pass.
-			for range 6 {
+			// Two idle read deadlines (two ping intervals each) pass.
+			for range 4 {
 				select {
 				case <-pings:
 				case <-time.After(5 * time.Second):

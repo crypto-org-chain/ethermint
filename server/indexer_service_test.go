@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,18 +21,22 @@ import (
 type fakeIndexerClient struct {
 	rpcclient.Client
 	headers        chan ctypes.ResultEvent
+	latestHeight   int64
 	statusErr      error
 	subscribeErr   error
 	blockErr       error
 	unsubscribed   bool
 	unsubscribeErr error
+	lastFetched    atomic.Int64
+	holdAt         int64
+	release        chan struct{}
 }
 
 func (c *fakeIndexerClient) Status(context.Context) (*ctypes.ResultStatus, error) {
 	if c.statusErr != nil {
 		return nil, c.statusErr
 	}
-	return &ctypes.ResultStatus{SyncInfo: ctypes.SyncInfo{LatestBlockHeight: 1}}, nil
+	return &ctypes.ResultStatus{SyncInfo: ctypes.SyncInfo{LatestBlockHeight: max(c.latestHeight, 1)}}, nil
 }
 
 func (c *fakeIndexerClient) Subscribe(context.Context, string, string, ...int) (<-chan ctypes.ResultEvent, error) {
@@ -50,6 +55,10 @@ func (c *fakeIndexerClient) UnsubscribeAll(ctx context.Context, _ string) error 
 }
 
 func (c *fakeIndexerClient) Block(_ context.Context, h *int64) (*ctypes.ResultBlock, error) {
+	c.lastFetched.Store(*h)
+	if *h == c.holdAt {
+		<-c.release
+	}
 	if c.blockErr != nil {
 		return nil, c.blockErr
 	}
@@ -93,28 +102,53 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 	const lastHeight = 50
 	testCases := []struct {
 		name        string
-		blockErr    error
+		malleate    func(c *fakeIndexerClient, svc *EVMIndexerService)
+		stopWhen    func(c *fakeIndexerClient, idx *recordingIndexer) bool
 		wantIndexed []int64
 	}{
-		{"indexes every announced block", nil, heightRange(2, lastHeight)},
-		{"stops during fetch error backoff", errors.New("boom"), nil},
+		{
+			name:     "indexes every announced block",
+			malleate: func(*fakeIndexerClient, *EVMIndexerService) {},
+			stopWhen: func(_ *fakeIndexerClient, idx *recordingIndexer) bool {
+				return len(idx.indexed()) == lastHeight-1
+			},
+			wantIndexed: heightRange(2, lastHeight),
+		},
+		{
+			// A backoff longer than the stop budget, so only an interruptible wait passes.
+			name: "stops during fetch error backoff",
+			malleate: func(c *fakeIndexerClient, svc *EVMIndexerService) {
+				c.blockErr = errors.New("boom")
+				svc.errorBackoff = time.Minute
+			},
+			stopWhen: func(c *fakeIndexerClient, _ *recordingIndexer) bool { return c.lastFetched.Load() > 0 },
+		},
+		{
+			// The client ignores ctx like CometBFT's local client, so only the loop's own check stops the catch-up.
+			name: "stops mid catch-up",
+			malleate: func(c *fakeIndexerClient, _ *EVMIndexerService) {
+				c.latestHeight = lastHeight
+				c.holdAt = 10
+			},
+			stopWhen:    func(c *fakeIndexerClient, _ *recordingIndexer) bool { return c.lastFetched.Load() == 10 },
+			wantIndexed: heightRange(2, 10),
+		},
 	}
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			client := &fakeIndexerClient{headers: make(chan ctypes.ResultEvent), blockErr: tc.blockErr}
+			client := &fakeIndexerClient{headers: make(chan ctypes.ResultEvent), release: make(chan struct{})}
 			idx := &recordingIndexer{}
 			svc := NewEVMIndexerService(idx, client, false)
+			tc.malleate(client, svc)
 			s.Require().NoError(svc.Start())
 
 			for h := int64(2); h <= lastHeight; h++ {
 				client.headers <- newHeader(h)
 			}
-			if tc.wantIndexed != nil {
-				s.Require().Eventually(func() bool { return len(idx.indexed()) == len(tc.wantIndexed) },
-					5*time.Second, 10*time.Millisecond)
-			}
+			s.Require().Eventually(func() bool { return tc.stopWhen(client, idx) }, 5*time.Second, 10*time.Millisecond)
 
 			s.Require().NoError(svc.Stop())
+			close(client.release)
 			stopped := make(chan struct{})
 			go func() {
 				svc.Wait()

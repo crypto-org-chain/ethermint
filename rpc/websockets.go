@@ -216,9 +216,7 @@ func (s *websocketsServer) Stop(ctx context.Context) error {
 		return nil
 	}
 	err := s.httpSrv.Shutdown(ctx)
-	if s.proxy != nil {
-		s.proxy.CloseIdleConnections()
-	}
+	s.proxy.CloseIdleConnections()
 	return err
 }
 
@@ -246,7 +244,7 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A pong is due before the next ping, so a peer that stops answering is dropped.
+	// A peer that sends nothing, pongs included, for two ping intervals is dropped.
 	wc.readTimeout = 2 * s.pingInterval
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(wc.readTimeout))
@@ -720,9 +718,13 @@ func (s *websocketsServer) tcpGetAndSendResponse(wsConn *wsConn, mb []byte) erro
 // newProxyClient forwards to this node's own JSON-RPC server; a zero timeout waits forever,
 // matching http-timeout.
 func newProxyClient(timeout time.Duration) *http.Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
-	tr.MaxIdleConnsPerHost = wsProxyMaxIdleConns
+	// Built from scratch: a downstream app may replace http.DefaultTransport, and no proxy applies to this node.
+	tr := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:        wsProxyMaxIdleConns,
+		MaxIdleConnsPerHost: wsProxyMaxIdleConns,
+		IdleConnTimeout:     90 * time.Second,
+	}
 	if timeout > 0 {
 		// Outlast the server's own deadline, so its last-moment reply (such as a sync tx's hash) still arrives.
 		timeout += wsProxyTimeoutMargin
