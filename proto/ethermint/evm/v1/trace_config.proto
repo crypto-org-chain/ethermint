@@ -16,7 +16,7 @@ message TraceConfig {
   // tracer is a custom javascript tracer
   string tracer = 1;
   // timeout overrides the default trace timeout of 5 seconds; values above 30 seconds
-  // are capped at 30 seconds
+  // are capped at 30 seconds. Predecessor replay and the traced tx each get this timeout
   string timeout = 2;
   // reexec defines the number of blocks the tracer is willing to go back
   uint64 reexec = 3;

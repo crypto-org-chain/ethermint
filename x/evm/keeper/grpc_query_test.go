@@ -944,17 +944,20 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceTx_Predecessors() {
 		name           string
 		loopingReplay  bool
 		tracer         string
+		timeout        string
 		expCode        codes.Code
 		expNonceOffset uint64
 	}{
 		{
 			name:    "custom tracer does not run on predecessors",
 			tracer:  "{step: function() { while (true) {} }, fault: function() {}, result: function() { return null; }}",
+			timeout: "200ms",
 			expCode: codes.DeadlineExceeded,
 		},
 		{
 			name:          "looping predecessor stops at the timeout",
 			loopingReplay: true,
+			timeout:       "200ms",
 			expCode:       codes.DeadlineExceeded,
 		},
 		{
@@ -992,7 +995,7 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceTx_Predecessors() {
 				rsp, err := suite.EvmQueryClient.TraceTx(suite.Ctx, &types.QueryTraceTxRequest{
 					Msg:          txMsg,
 					Predecessors: []*types.MsgEthereumTx{predecessor},
-					TraceConfig:  &types.TraceConfig{Tracer: tc.tracer, Timeout: "200ms"},
+					TraceConfig:  &types.TraceConfig{Tracer: tc.tracer, Timeout: tc.timeout},
 				})
 				resCh <- traceResult{rsp, err}
 			}()
