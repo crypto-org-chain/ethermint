@@ -720,17 +720,23 @@ func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
 	}
 	testCases := []struct {
 		name string
-		call func(contract common.Address, data []byte) callResult
+		call func(contract common.Address, data []byte, code hexutil.Bytes) callResult
 	}{
 		{
 			name: "eth_call",
-			call: func(contract common.Address, data []byte) callResult {
+			call: func(contract common.Address, data []byte, code hexutil.Bytes) callResult {
 				args, err := json.Marshal(&types.TransactionArgs{To: &contract, Data: (*hexutil.Bytes)(&data)})
 				suite.Require().NoError(err)
+				var overrides []byte
+				if code != nil {
+					overrides, err = json.Marshal(rpctypes.StateOverride{contract: {Code: &code}})
+					suite.Require().NoError(err)
+				}
 				res, err := suite.EvmQueryClient.EthCall(suite.Ctx, &types.EthCallRequest{
 					Args:            args,
 					GasCap:          gasCap,
 					ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
+					Overrides:       overrides,
 				})
 				suite.Require().NoError(err)
 				suite.Require().Empty(res.VmError)
@@ -739,11 +745,15 @@ func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
 		},
 		{
 			name: "eth_simulateV1",
-			call: func(contract common.Address, data []byte) callResult {
+			call: func(contract common.Address, data []byte, code hexutil.Bytes) callResult {
 				callJSON, err := json.Marshal(&types.TransactionArgs{To: &contract, Data: (*hexutil.Bytes)(&data)})
 				suite.Require().NoError(err)
+				block := rpctypes.SimBlock{Calls: []json.RawMessage{callJSON}}
+				if code != nil {
+					block.StateOverrides = &rpctypes.SimStateOverride{contract: {Code: &code}}
+				}
 				bz, err := json.Marshal(&rpctypes.SimulateV1Args{
-					Opts: rpctypes.SimOpts{BlockStateCalls: []rpctypes.SimBlock{{Calls: []json.RawMessage{callJSON}}}},
+					Opts: rpctypes.SimOpts{BlockStateCalls: []rpctypes.SimBlock{block}},
 					BaseHeader: &ethtypes.Header{
 						Number:     big.NewInt(suite.Ctx.BlockHeight()),
 						Time:       uint64(suite.Ctx.BlockTime().Unix()),
@@ -777,19 +787,30 @@ func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
 			suite.SetupTest()
 			contract := suite.DeployTestContract(suite.T(), suite.Address, big.NewInt(1000), false)
 			codeHash := suite.StateDB().GetCodeHash(contract)
+			suite.Require().Equal([]byte{0x60, 0x80, 0x60, 0x40}, suite.StateDB().GetCode(contract)[:4], "the override test relies on offset 3 being PUSH data")
 			cache := suite.App.EvmKeeper.JumpDestCacheForTest()
 			_, cached := cache.Load(codeHash)
 			suite.Require().False(cached, "deployment runs initcode, not the runtime code")
 
 			data, err := types.ERC20Contract.ABI.Pack("balanceOf", suite.Address)
 			suite.Require().NoError(err)
-			cold := tc.call(contract, data)
+			cold := tc.call(contract, data, nil)
 			suite.Require().Equal(common.LeftPadBytes(big.NewInt(1000).Bytes(), 32), cold.ret)
 			_, cached = cache.Load(codeHash)
 			suite.Require().True(cached, "a call must leave its jumpdest analysis for later EVMs")
 
-			warm := tc.call(contract, data)
+			warm := tc.call(contract, data, nil)
 			suite.Require().Equal(cold, warm, "a cached analysis must not change the result or gas")
+
+			// Jumps to offset 3 and returns 7; offset 3 is PUSH data in the real contract, so reusing its analysis would reject the jump.
+			overrideCode := hexutil.Bytes{0x60, 0x03, 0x56, 0x5b, 0x60, 0x07, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3}
+			overridden := tc.call(contract, data, overrideCode)
+			suite.Require().Equal(common.LeftPadBytes([]byte{7}, 32), overridden.ret)
+			_, cached = cache.Load(crypto.Keccak256Hash(overrideCode))
+			suite.Require().True(cached, "override code is cached under its own hash")
+
+			after := tc.call(contract, data, nil)
+			suite.Require().Equal(cold, after, "a code override must not change later calls")
 		})
 	}
 }
