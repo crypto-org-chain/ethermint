@@ -7,6 +7,12 @@ on:
       - release/**
   workflow_dispatch:
 
+# Read-only even if the repo default is write: Dependabot PRs run unreviewed dependency code here.
+# get-diff-action looks up the PR of a push or manual run on a non-default branch.
+permissions:
+  contents: read
+  pull-requests: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -112,7 +118,8 @@ jobs:
       - uses: cachix/cachix-action@v18
         with:
           name: crypto-ethermint
-          signingKey: "${{ secrets.CACHIX_SIGNING_KEY }}"
+          # Dependabot PRs run unreviewed dependency code in this job, so they do not get the key.
+          signingKey: "${{ github.event.pull_request.user.login != 'dependabot[bot]' && secrets.CACHIX_SIGNING_KEY || '' }}"
         if: env.GIT_DIFF
       - name: Run integration tests
         run: make run-integration-tests
