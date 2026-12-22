@@ -118,6 +118,7 @@ tag_gt() { # a b: true when a is a higher version than b
   [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | tag_sort | tail -n 1)" = "$1" ]
 }
 
+# Tags of the series that pass the tag format check; prerelease tags only when asked.
 series_tags() { # gitdir series include-prerelease
   local re="^${2//./\\.}\\.[0-9]+(-[0-9A-Za-z.]+)?\$"
   git --git-dir="$1" for-each-ref --format='%(refname:strip=2)' refs/tags |
@@ -278,6 +279,7 @@ compute_unsigned_reason() { # base-sha
   fi
 }
 
+# Pushes HEAD as <branch> and opens the PR, or prints the plan in dry-run mode.
 open_pr() { # branch title body-file draft base-sha
   local branch=$1 title=$2 body=$3 draft=$4 base_sha=$5 kind=opened url
   local create=(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body-file "$body")
@@ -526,6 +528,7 @@ cmd_pin_bump() {
   git checkout -q -B "$branch"
   go mod edit "-require=$MODULE@$synced" "-replace=$MODULE=github.com/$FORK_REPO@$fork_sha"
   env -u GH_TOKEN bash -c "$POST_UPDATE"
+  if git diff --quiet; then die "go.mod is unchanged after post-update"; fi
   dependency_files=$(git diff --name-only)
   printf 'changed: %s\n' "$(printf '%s' "$dependency_files" | tr '\n' ' ')"
   git add -u
@@ -538,7 +541,7 @@ cmd_pin_bump() {
   open_pr "$branch" "chore(deps): bump $elem to $synced" "$WORK/body.md" false "$base_sha"
 }
 
-# plan, synced, tag-gt and unsafe-modes only read state; tests and operators use them to inspect a run.
+# plan, synced, tag-gt and unsafe-modes only read state; the tests drive them.
 main() {
   local cmd=${1:-}
   [ $# -gt 0 ] && shift

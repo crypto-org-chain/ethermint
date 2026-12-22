@@ -598,6 +598,14 @@ t_pin_bump_fails_when_fork_shares_no_history() {
   assert_not_out "would-be:"
 }
 
+t_pin_bump_fails_when_post_update_leaves_gomod_unchanged() {
+  pin_world behind v1.17.9
+  run_pin POST_UPDATE='git checkout go.mod'
+  [ "$RC" != 0 ] || fail "pin-bump must fail when go.mod ends up unchanged"
+  assert_out "go.mod is unchanged after post-update"
+  assert_not_out "would-be:"
+}
+
 # shellcheck disable=SC2016 # expanded by the script's bash -c
 t_pin_bump_post_update_does_not_see_token() {
   pin_world ancestor v1.17.9
