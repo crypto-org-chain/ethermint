@@ -566,12 +566,11 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 			if len(tc.targetNewBaseFees) > 0 {
 				suite.backend.processBlocker = func(
 					tendermintBlock *tmrpctypes.ResultBlock,
-					ethBlock *map[string]interface{},
 					rewardPercentiles []float64,
 					tendermintBlockResult *tmrpctypes.ResultBlockResults,
 					targetOneFeeHistory *rpc.OneFeeHistory,
 				) error {
-					suite.backend.processBlock(tendermintBlock, ethBlock, rewardPercentiles, tendermintBlockResult, targetOneFeeHistory)
+					suite.backend.processBlock(tendermintBlock, rewardPercentiles, tendermintBlockResult, targetOneFeeHistory)
 					targetOneFeeHistory.NextBaseFee = tc.targetNewBaseFees[called]
 					called += 1
 					return nil
@@ -743,27 +742,27 @@ func (suite *BackendTestSuite) TestProcessBlock() {
 	suite.SetupTest()
 
 	const height = int64(1)
-	gasLimit := hexutil.Uint64(8_000_000)
-	gasUsed := hexutil.Uint64(21_000)
-
-	ethBlock := map[string]interface{}{
-		"gasLimit":      gasLimit,
-		"gasUsed":       gasUsed,
-		"baseFeePerGas": (*hexutil.Big)(big.NewInt(1_000_000_000)),
-	}
+	const gasUsed = int64(21_000)
+	gasLimit := uint64(^uint32(0)) // default consensus params have no block gas limit
 
 	tmBlock := &tmrpctypes.ResultBlock{
 		Block: &tmtypes.Block{Header: tmtypes.Header{Height: height}},
 	}
-	blockRes := &tmrpctypes.ResultBlockResults{Height: height}
+	blockRes := &tmrpctypes.ResultBlockResults{
+		Height:     height,
+		TxsResults: []*types.ExecTxResult{{GasUsed: gasUsed}},
+	}
 
+	client := suite.backend.clientCtx.Client.(*mocks.Client)
+	RegisterConsensusParams(client, height)
 	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 	RegisterParamsWithoutHeader(queryClient, height)
+	RegisterBaseFee(queryClient, sdkmath.NewInt(1_000_000_000))
 	fQueryClient := suite.backend.queryClient.FeeMarket.(*mocks.FeeMarketQueryClient)
 	RegisterFeeMarketParams(fQueryClient, height)
 
 	var target rpc.OneFeeHistory
-	err := suite.backend.processBlock(tmBlock, &ethBlock, []float64{}, blockRes, &target)
+	err := suite.backend.processBlock(tmBlock, []float64{}, blockRes, &target)
 	suite.Require().NoError(err)
 	suite.Require().Equal(float64(gasUsed)/float64(gasLimit), target.GasUsedRatio)
 	suite.Require().Equal(big.NewInt(1_000_000_000), target.BaseFee)

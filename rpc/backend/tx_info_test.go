@@ -1606,7 +1606,7 @@ func (suite *BackendTestSuite) TestBuildReceiptDirect_SetCodeTxEffectiveGasPrice
 	}
 
 	receipt, err := suite.backend.buildReceiptDirect(block, blockResults, txResult, msgSetCodeTx,
-		func() (*big.Int, error) { return suite.backend.BaseFee(blockResults) })
+		func() *big.Int { return suite.backend.baseFeeOrNil(blockResults) })
 	suite.Require().NoError(err)
 	suite.Require().Equal((*hexutil.Big)(big.NewInt(10001)), receipt["effectiveGasPrice"])
 }
@@ -1634,7 +1634,7 @@ func (suite *BackendTestSuite) TestBuildReceiptDirect_EIP1559_NilBaseFee() {
 	}
 
 	receipt, err := suite.backend.buildReceiptDirect(block, blockResults, txResult, msgSetCodeTx,
-		func() (*big.Int, error) { return suite.backend.BaseFee(blockResults) })
+		func() *big.Int { return suite.backend.baseFeeOrNil(blockResults) })
 	suite.Require().NoError(err)
 	_, present := receipt["effectiveGasPrice"]
 	suite.Require().False(present, "effectiveGasPrice must be omitted when baseFee is unavailable for EIP-1559 tx")

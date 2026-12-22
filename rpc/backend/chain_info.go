@@ -353,13 +353,8 @@ func (b *Backend) FeeHistory(
 				b.logger.Debug("block result not found", "height", tendermintblock.Block.Height, "error", err.Error())
 				return err
 			}
-			ethBlock, err := b.feeHistoryBlockFields(tendermintblock, tendermintBlockResult)
-			if err != nil {
-				return err
-			}
-
 			oneFeeHistory := rpctypes.OneFeeHistory{}
-			if err := b.processBlocker(tendermintblock, &ethBlock, rewardPercentiles, tendermintBlockResult, &oneFeeHistory); err != nil {
+			if err := b.processBlocker(tendermintblock, rewardPercentiles, tendermintBlockResult, &oneFeeHistory); err != nil {
 				return err
 			}
 
@@ -438,22 +433,6 @@ func (b *Backend) SuggestGasTipCap(baseFee *big.Int) (*big.Int, error) {
 	return big.NewInt(maxDelta), nil
 }
 
-// feeHistoryBlockFields returns the header fields processBlock reads, without formatting the whole block.
-func (b *Backend) feeHistoryBlockFields(
-	resBlock *cmtrpctypes.ResultBlock, blockRes *cmtrpctypes.ResultBlockResults,
-) (map[string]interface{}, error) {
-	baseFee := b.baseFeeOrNil(blockRes)
-	gasLimit, gasUsed, err := b.blockGas(resBlock.Block.Height, blockRes)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{
-		"gasLimit":      hexutil.Uint64(gasLimit),
-		"gasUsed":       hexutil.Uint64(gasUsed),
-		"baseFeePerGas": (*hexutil.Big)(baseFee),
-	}, nil
-}
-
 // baseFeeOrNil returns nil, after logging, when the base fee can't be read, e.g. on a pruned node.
 func (b *Backend) baseFeeOrNil(blockRes *cmtrpctypes.ResultBlockResults) *big.Int {
 	baseFee, err := b.BaseFee(blockRes)
@@ -464,16 +443,16 @@ func (b *Backend) baseFeeOrNil(blockRes *cmtrpctypes.ResultBlockResults) *big.In
 }
 
 // blockGas returns the block gas limit and gas used; the limit falls back to max uint32 when the consensus params can't be read.
-func (b *Backend) blockGas(height int64, blockRes *cmtrpctypes.ResultBlockResults) (uint64, uint64, error) {
+func (b *Backend) blockGas(height int64, blockRes *cmtrpctypes.ResultBlockResults) (gasLimit, gasUsed uint64, err error) {
 	maxGas, paramsErr := rpctypes.BlockMaxGasFromConsensusParams(rpctypes.ContextWithHeight(height), b.clientCtx, height)
 	if paramsErr != nil {
 		b.logger.Error("failed to query consensus params", "error", paramsErr.Error())
 	}
-	gasUsed, err := computeGasUsed(blockRes)
+	gasUsed, err = computeGasUsed(blockRes)
 	if err != nil {
 		return 0, 0, err
 	}
-	gasLimit, err := ethermint.SafeUint64(maxGas)
+	gasLimit, err = ethermint.SafeUint64(maxGas)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to convert gas limit: %w", err)
 	}

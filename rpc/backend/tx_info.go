@@ -298,7 +298,7 @@ func (b *Backend) buildReceiptFromBlock(
 	for i := range entries {
 		if entries[i].hash == hash {
 			return b.buildReceiptDirect(block, blockResults, entries[i].txResult, entries[i].ethMsg,
-				func() (*big.Int, error) { return b.BaseFee(blockResults) })
+				func() *big.Int { return b.baseFeeOrNil(blockResults) })
 		}
 	}
 	return nil, nil
@@ -404,13 +404,13 @@ func (b *Backend) collectReceiptEntriesFromBlock(
 
 // buildReceiptDirect assembles the receipt map from resolved tx data.
 // Caller must set res.CumulativeGasUsed to the block-wide value.
-// blockBaseFee is called only for EIP-1559 style txs; callers building many receipts should memoize it.
+// blockBaseFee is called only for EIP-1559 style txs.
 func (b *Backend) buildReceiptDirect(
 	block *tmrpctypes.ResultBlock,
 	blockResults *tmrpctypes.ResultBlockResults,
 	res *ethermint.TxResult,
 	ethMsg *evmtypes.MsgEthereumTx,
-	blockBaseFee func() (*big.Int, error),
+	blockBaseFee func() *big.Int,
 ) (map[string]interface{}, error) {
 	if res == nil || ethMsg == nil {
 		return nil, nil
@@ -541,13 +541,7 @@ func (b *Backend) buildReceiptDirect(
 		txData.Type() == ethtypes.BlobTxType ||
 		txData.Type() == ethtypes.SetCodeTxType
 	if isEIP1559Tx {
-		var err error
-		baseFee, err = blockBaseFee()
-		if err != nil {
-			// tolerate the error for pruned node.
-			b.logger.Error("fetch basefee failed, node is pruned?", "height", res.Height, "error", err)
-			baseFee = nil
-		}
+		baseFee = blockBaseFee()
 	}
 	// Omit effectiveGasPrice for EIP-1559 txs when baseFee is unavailable
 	// (pruned node / fee market disabled) — GasFeeCap is not the effective price.

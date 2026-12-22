@@ -133,7 +133,7 @@ func (b *Backend) GetBlockReceipts(blockNrOrHash rpctypes.BlockNumberOrHash) ([]
 	}
 
 	res := make([]map[string]interface{}, 0, len(entries))
-	baseFee := sync.OnceValues(func() (*big.Int, error) { return b.BaseFee(blockRes) })
+	baseFee := sync.OnceValue(func() *big.Int { return b.baseFeeOrNil(blockRes) })
 	for _, entry := range entries {
 		receipt, err := b.buildReceiptDirect(resBlock, blockRes, entry.txResult, entry.ethMsg, baseFee)
 		if err != nil {
