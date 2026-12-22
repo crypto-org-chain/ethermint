@@ -12,6 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/evmos/ethermint/server/config"
@@ -98,10 +99,16 @@ type TxBuilder func(suite *KeeperBenchmarkTestSuite, contract common.Address) *t
 
 func doBenchmark(b *testing.B, txBuilder TxBuilder) {
 	suite, contractAddr := setupContract(b)
+	benchmarkEthereumTx(b, suite, txBuilder(suite, contractAddr))
+}
 
-	msg := txBuilder(suite, contractAddr)
+func benchmarkEthereumTx(b *testing.B, suite *KeeperBenchmarkTestSuite, msg *types.MsgEthereumTx) {
 	msg.From = suite.Address.Bytes()
 	err := msg.Sign(ethtypes.LatestSignerForChainID(suite.App.EvmKeeper.ChainID()), suite.Signer)
+	require.NoError(b, err)
+	// Cache the block config on the parent context, as the first tx of a block does, so each
+	// iteration's cache context doesn't rebuild it.
+	_, err = suite.App.EvmKeeper.EVMBlockConfig(suite.Ctx, suite.App.EvmKeeper.ChainID())
 	require.NoError(b, err)
 
 	b.ResetTimer()
@@ -110,7 +117,7 @@ func doBenchmark(b *testing.B, txBuilder TxBuilder) {
 		ctx, _ := suite.Ctx.CacheContext()
 
 		fees := sdk.Coins{sdk.NewCoin(suite.EvmDenom(), sdkmath.NewIntFromBigInt(msg.GetFee()))}
-		err = evmkeeper.DeductFees(suite.App.BankKeeper, suite.Ctx, suite.App.AccountKeeper.GetAccount(ctx, msg.GetFrom()), fees)
+		err = evmkeeper.DeductFees(suite.App.BankKeeper, ctx, suite.App.AccountKeeper.GetAccount(ctx, msg.GetFrom()), fees)
 		require.NoError(b, err)
 
 		rsp, err := suite.App.EvmKeeper.EthereumTx(ctx, msg)
@@ -158,26 +165,9 @@ func BenchmarkTokenMint(b *testing.B) {
 func BenchmarkMessageCall(b *testing.B) {
 	suite, contract := setupTestMessageCall(b)
 
-	input, err := types.TestMessageCall.ABI.Pack("benchmarkMessageCall", big.NewInt(10000))
+	input, err := types.TestMessageCall.ABI.Pack("benchmarkMessageCall", big.NewInt(5000))
 	require.NoError(b, err)
 	nonce := suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address)
-	msg := types.NewTx(suite.App.EvmKeeper.ChainID(), nonce, &contract, big.NewInt(0), 25000000, big.NewInt(1), nil, nil, input, nil)
-
-	msg.From = suite.Address.Bytes()
-	err = msg.Sign(ethtypes.LatestSignerForChainID(suite.App.EvmKeeper.ChainID()), suite.Signer)
-	require.NoError(b, err)
-
-	b.ResetTimer()
-	b.StartTimer()
-	for i := 0; i < b.N; i++ {
-		ctx, _ := suite.Ctx.CacheContext()
-
-		fees := sdk.Coins{sdk.NewCoin(suite.EvmDenom(), sdkmath.NewIntFromBigInt(msg.GetFee()))}
-		err = evmkeeper.DeductFees(suite.App.BankKeeper, suite.Ctx, suite.App.AccountKeeper.GetAccount(ctx, msg.GetFrom()), fees)
-		require.NoError(b, err)
-
-		rsp, err := suite.App.EvmKeeper.EthereumTx(ctx, msg)
-		require.NoError(b, err)
-		require.False(b, rsp.Failed())
-	}
+	msg := types.NewTx(suite.App.EvmKeeper.ChainID(), nonce, &contract, big.NewInt(0), params.MaxTxGas, big.NewInt(1), nil, nil, input, nil)
+	benchmarkEthereumTx(b, suite, msg)
 }

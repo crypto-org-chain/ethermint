@@ -134,3 +134,17 @@ func TestSenderCache_NilCacheIsNoOp(t *testing.T) {
 	require.Equal(t, uint64(0), hits)
 	require.Equal(t, uint64(0), misses)
 }
+
+func BenchmarkSenderCacheGetHit(b *testing.B) {
+	sendercache := cache.NewSenderCache(64)
+	tx := newTx(1)
+	sendercache.Set(tx, signer, common.BigToAddress(big.NewInt(2)))
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := sendercache.Get(tx, signer); !ok {
+			b.Fatal("miss")
+		}
+	}
+}
