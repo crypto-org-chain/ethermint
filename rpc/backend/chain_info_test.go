@@ -739,31 +739,43 @@ func (suite *BackendTestSuite) TestCurrentHeader() {
 }
 
 func (suite *BackendTestSuite) TestProcessBlock() {
-	suite.SetupTest()
-
 	const height = int64(1)
-	const gasUsed = int64(21_000)
 	gasLimit := uint64(^uint32(0)) // default consensus params have no block gas limit
+	baseFee := big.NewInt(1_000_000_000)
 
-	tmBlock := &tmrpctypes.ResultBlock{
-		Block: &tmtypes.Block{Header: tmtypes.Header{Height: height}},
+	testCases := []struct {
+		name           string
+		gasUsed        int64
+		expNextBaseFee func(next *big.Int) bool
+	}{
+		{"gas used below target lowers the next base fee", 21_000, func(next *big.Int) bool { return next.Cmp(baseFee) < 0 }},
+		{"gas used above target raises the next base fee", 3_000_000_000, func(next *big.Int) bool { return next.Cmp(baseFee) > 0 }},
 	}
-	blockRes := &tmrpctypes.ResultBlockResults{
-		Height:     height,
-		TxsResults: []*types.ExecTxResult{{GasUsed: gasUsed}},
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			tmBlock := &tmrpctypes.ResultBlock{
+				Block: &tmtypes.Block{Header: tmtypes.Header{Height: height}},
+			}
+			blockRes := &tmrpctypes.ResultBlockResults{
+				Height:     height,
+				TxsResults: []*types.ExecTxResult{{GasUsed: tc.gasUsed}},
+			}
+
+			client := suite.backend.clientCtx.Client.(*mocks.Client)
+			RegisterConsensusParams(client, height)
+			queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
+			RegisterParamsWithoutHeader(queryClient, height)
+			RegisterBaseFee(queryClient, sdkmath.NewIntFromBigInt(baseFee))
+			fQueryClient := suite.backend.queryClient.FeeMarket.(*mocks.FeeMarketQueryClient)
+			RegisterFeeMarketParams(fQueryClient, height)
+
+			var target rpc.OneFeeHistory
+			err := suite.backend.processBlock(tmBlock, []float64{}, blockRes, &target)
+			suite.Require().NoError(err)
+			suite.Require().Equal(float64(tc.gasUsed)/float64(gasLimit), target.GasUsedRatio)
+			suite.Require().Equal(baseFee, target.BaseFee)
+			suite.Require().True(tc.expNextBaseFee(target.NextBaseFee), "next base fee %s", target.NextBaseFee)
+		})
 	}
-
-	client := suite.backend.clientCtx.Client.(*mocks.Client)
-	RegisterConsensusParams(client, height)
-	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	RegisterParamsWithoutHeader(queryClient, height)
-	RegisterBaseFee(queryClient, sdkmath.NewInt(1_000_000_000))
-	fQueryClient := suite.backend.queryClient.FeeMarket.(*mocks.FeeMarketQueryClient)
-	RegisterFeeMarketParams(fQueryClient, height)
-
-	var target rpc.OneFeeHistory
-	err := suite.backend.processBlock(tmBlock, []float64{}, blockRes, &target)
-	suite.Require().NoError(err)
-	suite.Require().Equal(float64(gasUsed)/float64(gasLimit), target.GasUsedRatio)
-	suite.Require().Equal(big.NewInt(1_000_000_000), target.BaseFee)
 }

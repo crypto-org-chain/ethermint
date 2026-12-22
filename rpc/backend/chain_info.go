@@ -433,7 +433,7 @@ func (b *Backend) SuggestGasTipCap(baseFee *big.Int) (*big.Int, error) {
 	return big.NewInt(maxDelta), nil
 }
 
-// baseFeeOrNil returns nil, after logging, when the base fee can't be read, e.g. on a pruned node.
+// baseFeeOrNil logs and returns nil when the base fee can't be read, e.g. on a pruned node; nil also means the fee market is disabled.
 func (b *Backend) baseFeeOrNil(blockRes *cmtrpctypes.ResultBlockResults) *big.Int {
 	baseFee, err := b.BaseFee(blockRes)
 	if err != nil {
