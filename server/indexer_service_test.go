@@ -151,15 +151,19 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 			}
 			s.Require().Eventually(func() bool { return tc.stopWhen(client, idx) }, 5*time.Second, 10*time.Millisecond)
 
-			s.Require().NoError(svc.Stop())
+			stopped := make(chan error, 1)
+			go func() { stopped <- svc.Stop() }()
+			// Stop waits for the held fetch; release it only once canceled, so the loop's own check ends the catch-up.
+			s.Require().Eventually(func() bool { return svc.ctx.Err() != nil }, 5*time.Second, 10*time.Millisecond)
 			releaseBlock()
-			stopped := make(chan struct{})
-			go func() {
-				svc.Wait()
-				close(stopped)
-			}()
 			select {
-			case <-stopped:
+			case err := <-stopped:
+				s.Require().NoError(err)
+				select {
+				case <-svc.done:
+				default:
+					s.FailNow("Stop returned while indexing was still running")
+				}
 			case <-time.After(5 * time.Second):
 				s.FailNow("indexer service did not stop")
 			}

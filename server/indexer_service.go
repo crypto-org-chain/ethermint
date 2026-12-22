@@ -45,10 +45,9 @@ const (
 type EVMIndexerService struct {
 	service.BaseService
 
-	txIdxr   ethermint.EVMTxIndexer
-	client   rpcclient.Client
-	allowGap bool
-	// Tests set it past their stop budget, to tell an interruptible wait from a sleep.
+	txIdxr       ethermint.EVMTxIndexer
+	client       rpcclient.Client
+	allowGap     bool
 	errorBackoff time.Duration
 
 	ctx    context.Context
@@ -119,7 +118,7 @@ func (eis *EVMIndexerService) OnStart() error {
 	return nil
 }
 
-// OnStop implements service.Service. Use Wait to block until indexing has stopped.
+// OnStop implements service.Service and returns once the service no longer writes to the indexer.
 func (eis *EVMIndexerService) OnStop() {
 	// Unsubscribe while the header reader still drains the subscription.
 	ctx, cancel := context.WithTimeout(context.Background(), unsubscribeTimeout)
@@ -128,10 +127,6 @@ func (eis *EVMIndexerService) OnStop() {
 		eis.Logger.Error("failed to unsubscribe from new block headers", "err", err)
 	}
 	eis.cancel()
-}
-
-// Wait blocks until the service has stopped and no longer writes to the indexer; call it only after Start succeeded.
-func (eis *EVMIndexerService) Wait() {
 	<-eis.done
 }
 
@@ -145,11 +140,6 @@ func (eis *EVMIndexerService) run(headers <-chan ctypes.ResultEvent, latestBlock
 	wg.Go(func() { eis.forwardHeights(headers, newHeights) })
 
 	for {
-		select {
-		case h := <-newHeights:
-			latestBlock = max(latestBlock, h)
-		default:
-		}
 		if latestBlock <= lastBlock {
 			// nothing to index. wait for signal of new block
 			select {

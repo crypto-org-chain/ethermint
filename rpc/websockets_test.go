@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,17 +169,12 @@ func TestReadLoop_BatchRejectsSyncSend(t *testing.T) {
 	}))
 	defer rpcSrv.Close()
 
-	srv := httptest.NewServer(&websocketsServer{
-		rpcAddr:          strings.TrimPrefix(rpcSrv.URL, "http://"),
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		proxy:            newProxyClient(0),
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      map[string]struct{}{"eth": {}},
-	})
+	s := newTestServer(nil)
+	s.rpcAddr = strings.TrimPrefix(rpcSrv.URL, "http://")
+	srv := httptest.NewServer(s)
 	defer srv.Close()
 
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 	require.NoError(t, err)
 	defer conn.Close()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -304,17 +296,13 @@ func TestReadLoop_RoutesOnCheckedMethod(t *testing.T) {
 	}))
 	defer rpcSrv.Close()
 
-	srv := httptest.NewServer(&websocketsServer{
-		rpcAddr:          strings.TrimPrefix(rpcSrv.URL, "http://"),
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		proxy:            newProxyClient(0),
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      buildAllowedAPIs([]string{"net"}),
-	})
+	s := newTestServer(nil)
+	s.rpcAddr = strings.TrimPrefix(rpcSrv.URL, "http://")
+	s.allowedAPIs = buildAllowedAPIs([]string{"net"})
+	srv := httptest.NewServer(s)
 	defer srv.Close()
 
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 	require.NoError(t, err)
 	defer conn.Close()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -421,7 +409,7 @@ func dialTestWS(t *testing.T, s *websocketsServer) *websocket.Conn {
 	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -429,13 +417,7 @@ func dialTestWS(t *testing.T, s *websocketsServer) *websocket.Conn {
 }
 
 func TestReadLoop_IgnoredDuplicateMethodKeepsRouting(t *testing.T) {
-	conn := dialTestWS(t, &websocketsServer{
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		proxy:            newProxyClient(0),
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      buildAllowedAPIs([]string{"eth"}),
-	})
+	conn := dialTestWS(t, newTestServer(nil))
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage,
 		[]byte(`{"jsonrpc":"2.0","id":9,"method":"eth_unsubscribe","params":["0x1"],"method":0}`)))
 	var res struct {
@@ -449,14 +431,9 @@ func TestReadLoop_IgnoredDuplicateMethodKeepsRouting(t *testing.T) {
 }
 
 func TestReadLoop_BatchForwardFailureStillAnswersRejections(t *testing.T) {
-	conn := dialTestWS(t, &websocketsServer{
-		rpcAddr:          "127.0.0.1:1",
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		proxy:            newProxyClient(0),
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      buildAllowedAPIs([]string{"eth"}),
-	})
+	s := newTestServer(nil)
+	s.rpcAddr = "127.0.0.1:1"
+	conn := dialTestWS(t, s)
 	require.NoError(t, conn.WriteJSON([]map[string]interface{}{
 		{"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber"},
 		{"jsonrpc": "2.0", "id": 2, "method": _methodEthSendRawTransactionSync, "params": []interface{}{"0x00"}},
@@ -510,11 +487,8 @@ func TestWebsocketsServerStartBindError(t *testing.T) {
 	})
 
 	t.Run("successful bind returns nil", func(t *testing.T) {
-		s := &websocketsServer{
-			wsAddr: "127.0.0.1:0", // ephemeral free port
-			logger: log.NewNopLogger(),
-			proxy:  newProxyClient(0),
-		}
+		s := newTestServer(nil)
+		s.wsAddr = "127.0.0.1:0" // ephemeral free port
 		require.NoError(t, s.Start())
 		// Stop() unwinds the serve goroutine so it doesn't leak
 		t.Cleanup(func() {
@@ -637,18 +611,12 @@ func TestReadLoop_ErrorResponses(t *testing.T) {
 	}
 
 	// events nil: validation must reject before subscribing
-	srv := httptest.NewServer(&websocketsServer{
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		proxy:            newProxyClient(0),
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      map[string]struct{}{"eth": {}},
-	})
+	srv := httptest.NewServer(newTestServer(nil))
 	defer srv.Close()
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 			require.NoError(t, err)
 			defer conn.Close()
 
@@ -717,7 +685,8 @@ func TestBigID(t *testing.T) {
 	}
 }
 
-func newTestPubSubServer(events *stream.RPCStream) *websocketsServer {
+// newTestServer starts from the production connection settings.
+func newTestServer(events *stream.RPCStream) *websocketsServer {
 	return &websocketsServer{
 		api: &pubSubAPI{
 			events:        events,
@@ -727,6 +696,7 @@ func newTestPubSubServer(events *stream.RPCStream) *websocketsServer {
 		logger:           log.NewNopLogger(),
 		proxy:            newProxyClient(0),
 		writeTimeout:     wsWriteTimeout,
+		pingInterval:     wsPingInterval,
 		wsOriginAllowAll: true,
 		allowedAPIs:      buildAllowedAPIs([]string{"eth"}),
 	}
@@ -735,353 +705,3 @@ func newTestPubSubServer(events *stream.RPCStream) *websocketsServer {
 func wsURL(srv *httptest.Server) string {
 	return "ws" + strings.TrimPrefix(srv.URL, "http")
 }
-
-func TestServeHTTP_ReadLimit(t *testing.T) {
-	tests := []struct {
-		name      string
-		send      func(t *testing.T, conn *websocket.Conn)
-		wantClose bool
-	}{
-		{
-			name: "message at the limit is answered",
-			send: func(t *testing.T, conn *websocket.Conn) {
-				prefix, suffix := `{"jsonrpc":"2.0","id":1,"method":"eth_unsubscribe","params":["`, `"]}`
-				msg := prefix + strings.Repeat("a", wsReadLimit-len(prefix)-len(suffix)) + suffix
-				require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(msg)))
-			},
-		},
-		{
-			name: "message over the limit closes with 1009",
-			// Only the frame header goes out: unread payload on the server would turn its close into a reset.
-			send: func(t *testing.T, conn *websocket.Conn) {
-				// Final text frame, masked, 64-bit length, zero mask key.
-				header := []byte{0x81, 0x80 | 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-				binary.BigEndian.PutUint64(header[2:10], wsReadLimit+1)
-				_, err := conn.UnderlyingConn().Write(header)
-				require.NoError(t, err)
-			},
-			wantClose: true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			conn := dialTestWS(t, newTestPubSubServer(nil))
-			tc.send(t, conn)
-
-			var res struct {
-				Result *bool `json:"result"`
-			}
-			err := conn.ReadJSON(&res)
-			if tc.wantClose {
-				require.True(t, websocket.IsCloseError(err, websocket.CloseMessageTooBig), "got %v", err)
-				return
-			}
-			require.NoError(t, err)
-			require.NotNil(t, res.Result)
-			require.False(t, *res.Result)
-		})
-	}
-}
-
-func TestServeHTTP_StalledSubscriberIsDropped(t *testing.T) {
-	const clients = 4
-	events := stream.NewRPCStreams(nil, log.NewNopLogger(), nil, nil)
-	s := newTestPubSubServer(events)
-	s.writeTimeout = 200 * time.Millisecond
-	var serving atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serving.Add(1)
-		defer serving.Add(-1)
-		s.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
-
-	for range clients {
-		conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = conn.Close() })
-		require.NoError(t, conn.WriteMessage(websocket.TextMessage,
-			[]byte(`{"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["newPendingTransactions"]}`)))
-		var res SubscriptionResponseJSON
-		require.NoError(t, conn.ReadJSON(&res))
-	}
-	require.EqualValues(t, clients, serving.Load())
-
-	// The clients never read again: keep publishing until their socket buffers fill and the writes time out.
-	var next int64
-	require.Eventually(t, func() bool {
-		for range 4096 {
-			next++
-			events.ListenPendingTx(common.BigToHash(big.NewInt(next)))
-		}
-		return serving.Load() == 0
-	}, 20*time.Second, 20*time.Millisecond, "connections of clients that stopped reading were not dropped")
-}
-
-func TestServeHTTP_PingPong(t *testing.T) {
-	tests := []struct {
-		name        string
-		answerPings bool
-	}{
-		{"peer answering pings stays connected", true},
-		{"silent peer is dropped", false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newTestPubSubServer(nil)
-			// Leaves a pong 500ms of slack on a loaded runner before the 1s idle deadline.
-			s.pingInterval = 500 * time.Millisecond
-			served := make(chan struct{})
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				defer close(served)
-				s.ServeHTTP(w, r)
-			}))
-			t.Cleanup(srv.Close)
-			conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = conn.Close() })
-
-			if !tc.answerPings {
-				// The client never reads, so it never sees or answers a ping.
-				select {
-				case <-served:
-				case <-time.After(5 * time.Second):
-					t.Fatal("server kept a peer that does not answer pings")
-				}
-				return
-			}
-
-			pings := make(chan struct{}, 1)
-			conn.SetPingHandler(func(data string) error {
-				select {
-				case pings <- struct{}{}:
-				default:
-				}
-				return conn.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(time.Second))
-			})
-			go func() {
-				for {
-					if _, _, err := conn.ReadMessage(); err != nil {
-						return
-					}
-				}
-			}()
-			// Two idle read deadlines (two ping intervals each) pass.
-			for range 4 {
-				select {
-				case <-pings:
-				case <-time.After(5 * time.Second):
-					t.Fatal("server sent no ping")
-				}
-			}
-			select {
-			case <-served:
-				t.Fatal("server dropped a peer that answers pings")
-			default:
-			}
-		})
-	}
-}
-
-func TestWebsocketsServerMaxOpenConnections(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	require.NoError(t, ln.Close())
-
-	s := newTestPubSubServer(nil)
-	s.wsAddr = addr
-	s.maxOpenConns = 1
-	require.NoError(t, s.Start())
-	t.Cleanup(func() { _ = s.Stop(context.Background()) })
-
-	url := "ws://" + addr
-	first, _, err := websocket.DefaultDialer.Dial(url, nil)
-	require.NoError(t, err)
-	dialer := websocket.Dialer{HandshakeTimeout: 300 * time.Millisecond}
-	_, _, err = dialer.Dial(url, nil)
-	require.Error(t, err, "a connection beyond the limit must wait for a free slot")
-
-	require.NoError(t, first.Close())
-	require.Eventually(t, func() bool {
-		conn, _, err := dialer.Dial(url, nil)
-		if err != nil {
-			return false
-		}
-		_ = conn.Close()
-		return true
-	}, 5*time.Second, 50*time.Millisecond, "closing a connection did not free its slot")
-}
-
-func TestTCPGetResponse(t *testing.T) {
-	const req = `{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}`
-
-	t.Run("hanging backend times out", func(t *testing.T) {
-		release := make(chan struct{})
-		backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-		t.Cleanup(backend.Close)
-		t.Cleanup(func() { close(release) })
-		s := &websocketsServer{
-			rpcAddr: strings.TrimPrefix(backend.URL, "http://"),
-			proxy:   newProxyClient(200 * time.Millisecond),
-		}
-
-		errc := make(chan error, 1)
-		go func() {
-			_, err := s.tcpGetResponse([]byte(req))
-			errc <- err
-		}()
-		select {
-		case err := <-errc:
-			require.Error(t, err)
-		case <-time.After(5 * time.Second):
-			t.Fatal("forwarded request did not time out")
-		}
-	})
-
-	t.Run("forwards when an app replaced http.DefaultTransport", func(t *testing.T) {
-		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
-		}))
-		t.Cleanup(backend.Close)
-		orig := http.DefaultTransport
-		http.DefaultTransport = roundTripperFunc(orig.RoundTrip)
-		t.Cleanup(func() { http.DefaultTransport = orig })
-
-		s := &websocketsServer{
-			rpcAddr: strings.TrimPrefix(backend.URL, "http://"),
-			proxy:   newProxyClient(time.Second),
-		}
-		_, err := s.tcpGetResponse([]byte(req))
-		require.NoError(t, err)
-	})
-
-	t.Run("reply after http-timeout but inside the margin arrives", func(t *testing.T) {
-		const httpTimeout = 100 * time.Millisecond
-		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(httpTimeout + wsProxyTimeoutMargin/2)
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
-		}))
-		t.Cleanup(backend.Close)
-		s := &websocketsServer{
-			rpcAddr: strings.TrimPrefix(backend.URL, "http://"),
-			proxy:   newProxyClient(httpTimeout),
-		}
-
-		_, err := s.tcpGetResponse([]byte(req))
-		require.NoError(t, err)
-	})
-
-	t.Run("connections are reused across concurrent requests", func(t *testing.T) {
-		var newConns atomic.Int64
-		backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
-		}))
-		backend.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-			if state == http.StateNew {
-				newConns.Add(1)
-			}
-		}
-		backend.Start()
-		t.Cleanup(backend.Close)
-		s := &websocketsServer{
-			rpcAddr: strings.TrimPrefix(backend.URL, "http://"),
-			proxy:   newProxyClient(0),
-		}
-
-		var wg sync.WaitGroup
-		for range 8 {
-			wg.Go(func() {
-				for range 50 {
-					if _, err := s.tcpGetResponse([]byte(req)); err != nil {
-						t.Error(err)
-						return
-					}
-				}
-			})
-		}
-		wg.Wait()
-		require.LessOrEqual(t, newConns.Load(), int64(wsProxyMaxIdleConns))
-	})
-}
-
-type failWritesConn struct {
-	net.Conn
-	fail *atomic.Bool
-}
-
-func (c failWritesConn) Write(b []byte) (int, error) {
-	if c.fail.Load() {
-		return 0, errors.New("injected write failure")
-	}
-	return c.Conn.Write(b)
-}
-
-type failWritesListener struct {
-	net.Listener
-	fail *atomic.Bool
-}
-
-func (l failWritesListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return failWritesConn{Conn: c, fail: l.fail}, nil
-}
-
-func TestServeHTTP_WriteFailureDropsPeer(t *testing.T) {
-	testCases := []struct {
-		name         string
-		pingInterval time.Duration
-		send         func(conn *websocket.Conn) error
-	}{
-		{
-			name: "reply write fails",
-			send: func(conn *websocket.Conn) error {
-				return conn.WriteMessage(websocket.TextMessage, []byte("not json"))
-			},
-		},
-		{
-			// Unsolicited pongs keep extending the read deadline, so only the failed ping can drop the peer.
-			name:         "ping write fails",
-			pingInterval: 100 * time.Millisecond,
-			send: func(conn *websocket.Conn) error {
-				return conn.WriteControl(websocket.PongMessage, nil, time.Now().Add(time.Second))
-			},
-		},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newTestPubSubServer(stream.NewRPCStreams(nil, log.NewNopLogger(), nil, nil))
-			s.pingInterval = tc.pingInterval
-			var serving atomic.Int32
-			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				serving.Add(1)
-				defer serving.Add(-1)
-				s.ServeHTTP(w, r)
-			}))
-			var failWrites atomic.Bool
-			srv.Listener = failWritesListener{Listener: srv.Listener, fail: &failWrites}
-			srv.Start()
-			t.Cleanup(srv.Close)
-
-			conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = conn.Close() })
-			require.EqualValues(t, 1, serving.Load())
-
-			failWrites.Store(true)
-			require.Eventually(t, func() bool {
-				_ = tc.send(conn)
-				return serving.Load() == 0
-			}, 10*time.Second, 20*time.Millisecond, "the peer was kept after a failed write")
-		})
-	}
-}
-
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

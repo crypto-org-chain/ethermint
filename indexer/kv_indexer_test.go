@@ -186,6 +186,7 @@ func TestKVIndexer(t *testing.T) {
 
 type blockingGetDB struct {
 	*dbm.MemDB
+	hold            atomic.Bool
 	inGet           chan struct{}
 	release         chan struct{}
 	getsInFlight    atomic.Int32
@@ -195,8 +196,10 @@ type blockingGetDB struct {
 func (db *blockingGetDB) Get(key []byte) ([]byte, error) {
 	db.getsInFlight.Add(1)
 	defer db.getsInFlight.Add(-1)
-	db.inGet <- struct{}{}
-	<-db.release
+	if db.hold.Load() {
+		db.inGet <- struct{}{}
+		<-db.release
+	}
 	return db.MemDB.Get(key)
 }
 
@@ -208,10 +211,21 @@ func (db *blockingGetDB) Close() error {
 }
 
 func TestKVIndexerClose(t *testing.T) {
-	testCases := []struct {
+	calls := []struct {
 		name string
 		call func(idxer *indexer.KVIndexer) error
 	}{
+		{"IndexBlock", func(idxer *indexer.KVIndexer) error {
+			return idxer.IndexBlock(&tmtypes.Block{}, nil)
+		}},
+		{"LastIndexedBlock", func(idxer *indexer.KVIndexer) error {
+			_, err := idxer.LastIndexedBlock()
+			return err
+		}},
+		{"FirstIndexedBlock", func(idxer *indexer.KVIndexer) error {
+			_, err := idxer.FirstIndexedBlock()
+			return err
+		}},
 		{"GetByTxHash", func(idxer *indexer.KVIndexer) error {
 			_, err := idxer.GetByTxHash(common.Hash{})
 			return err
@@ -221,7 +235,8 @@ func TestKVIndexerClose(t *testing.T) {
 			return err
 		}},
 	}
-	for _, tc := range testCases {
+	// Only the getters read through DB.Get, so only they can be held while Close is pending.
+	for _, tc := range calls[3:] {
 		t.Run(tc.name, func(t *testing.T) {
 			db := &blockingGetDB{
 				MemDB:   dbm.NewMemDB(),
@@ -231,6 +246,11 @@ func TestKVIndexerClose(t *testing.T) {
 			// GetByBlockAndIndex goes on to look up this hash while Close is pending.
 			require.NoError(t, db.MemDB.Set(indexer.TxIndexKey(1, 0), common.Hash{1}.Bytes()))
 			idxer := indexer.NewKVIndexer(db, tmlog.NewNopLogger(), client.Context{})
+			// A call that returned must not keep Close waiting.
+			for _, c := range calls {
+				_ = c.call(idxer)
+			}
+			db.hold.Store(true)
 
 			readDone := make(chan error, 1)
 			go func() { readDone <- tc.call(idxer) }()
@@ -245,41 +265,15 @@ func TestKVIndexerClose(t *testing.T) {
 			require.Eventually(t, func() bool { return len(readDone) > 0 }, 5*time.Second, 10*time.Millisecond,
 				"the read deadlocked behind the pending Close")
 			require.Error(t, <-readDone, "the DB holds no tx result")
-			require.NoError(t, <-closeDone)
-			require.False(t, db.closedDuringGet.Load(), "the DB was closed under an in-flight read")
-
-			require.ErrorIs(t, tc.call(idxer), indexer.ErrClosed)
-			_, err := idxer.LastIndexedBlock()
-			require.ErrorIs(t, err, indexer.ErrClosed)
-			_, err = idxer.FirstIndexedBlock()
-			require.ErrorIs(t, err, indexer.ErrClosed)
-			require.ErrorIs(t, idxer.IndexBlock(&tmtypes.Block{}, nil), indexer.ErrClosed)
-			require.NoError(t, idxer.Close(), "a second Close is a no-op")
-		})
-	}
-}
-
-func TestKVIndexerReleasesCloseOnReturn(t *testing.T) {
-	testCases := []struct {
-		name string
-		call func(idxer *indexer.KVIndexer)
-	}{
-		{"IndexBlock", func(idxer *indexer.KVIndexer) { _ = idxer.IndexBlock(&tmtypes.Block{}, nil) }},
-		{"LastIndexedBlock", func(idxer *indexer.KVIndexer) { _, _ = idxer.LastIndexedBlock() }},
-		{"FirstIndexedBlock", func(idxer *indexer.KVIndexer) { _, _ = idxer.FirstIndexedBlock() }},
-		{"GetByTxHash", func(idxer *indexer.KVIndexer) { _, _ = idxer.GetByTxHash(common.Hash{}) }},
-		{"GetByBlockAndIndex", func(idxer *indexer.KVIndexer) { _, _ = idxer.GetByBlockAndIndex(1, 0) }},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			idxer := indexer.NewKVIndexer(dbm.NewMemDB(), tmlog.NewNopLogger(), client.Context{})
-			tc.call(idxer)
-
-			closeDone := make(chan error, 1)
-			go func() { closeDone <- idxer.Close() }()
 			require.Eventually(t, func() bool { return len(closeDone) > 0 }, 5*time.Second, 10*time.Millisecond,
 				"Close is blocked by a call that already returned")
 			require.NoError(t, <-closeDone)
+			require.False(t, db.closedDuringGet.Load(), "the DB was closed under an in-flight read")
+
+			for _, c := range calls {
+				require.ErrorIs(t, c.call(idxer), indexer.ErrClosed, c.name)
+			}
+			require.NoError(t, idxer.Close(), "a second Close is a no-op")
 		})
 	}
 }

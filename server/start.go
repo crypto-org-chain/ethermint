@@ -468,7 +468,6 @@ func startInProcess(svrCtx *server.Context, clientCtx client.Context, opts Start
 			if err := indexerService.Stop(); err != nil {
 				logger.Error("failed to stop evm indexer service", "error", err.Error())
 			}
-			indexerService.Wait()
 			if err := kvIndexer.Close(); err != nil {
 				logger.Error("failed to close evm indexer DB", "error", err.Error())
 			}
