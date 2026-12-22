@@ -3,6 +3,7 @@ package keeper
 import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/vm"
 
 	"github.com/evmos/ethermint/x/evm/types"
 )
@@ -10,6 +11,11 @@ import (
 // SetQueryMaxGasLimitForTest sets the queryMaxGasLimit field for use in tests.
 func (k *Keeper) SetQueryMaxGasLimitForTest(limit uint64) {
 	k.queryMaxGasLimit = limit
+}
+
+// JumpDestCacheForTest exposes the jumpdest analysis cache shared across EVMs.
+func (k *Keeper) JumpDestCacheForTest() vm.JumpDestCache {
+	return k.jumpDests
 }
 
 // GetAccessListExcludesForTest exposes getAccessListExcludes to tests.

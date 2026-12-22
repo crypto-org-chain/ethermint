@@ -712,6 +712,28 @@ func (suite *StateTransitionTestSuite) TestContractDeployment() {
 	suite.Require().Greater(db.GetCodeSize(contractAddress), 0)
 }
 
+func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
+	contract := suite.DeployTestContract(suite.T(), suite.Address, big.NewInt(1000), false)
+	codeHash := suite.StateDB().GetCodeHash(contract)
+	cache := suite.App.EvmKeeper.JumpDestCacheForTest()
+	_, cached := cache.Load(codeHash)
+	suite.Require().False(cached, "deployment runs initcode, not the runtime code")
+
+	data, err := types.ERC20Contract.ABI.Pack("balanceOf", suite.Address)
+	suite.Require().NoError(err)
+	args, err := json.Marshal(&types.TransactionArgs{To: &contract, Data: (*hexutil.Bytes)(&data)})
+	suite.Require().NoError(err)
+	_, err = suite.EvmQueryClient.EthCall(suite.Ctx, &types.EthCallRequest{
+		Args:            args,
+		GasCap:          25_000_000,
+		ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
+	})
+	suite.Require().NoError(err)
+
+	_, cached = cache.Load(codeHash)
+	suite.Require().True(cached, "a call must leave its jumpdest analysis for later EVMs")
+}
+
 func (suite *StateTransitionTestSuite) TestApplyMessage() {
 	expectedGasUsed := params.TxGas
 	var msg *core.Message
