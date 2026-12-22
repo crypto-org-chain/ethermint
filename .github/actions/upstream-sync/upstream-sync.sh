@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Opens a PR when an upstream project ships a new patch release, see README.md.
+# SC2016: backticks in single-quoted formats are Markdown. SC2153: SERIES, BASE and the like come from the environment.
 # shellcheck disable=SC2016,SC2153
 set -euo pipefail
+# Without it, a failure inside $(...) is ignored and the caller reads empty output as a result; needs bash >= 4.4.
+shopt -s inherit_errexit
 
 SERIES_RE='^v[0-9]+\.[0-9]+$'
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
@@ -154,10 +157,15 @@ compute_plan() { # gitdir head series
 
 # Highest release tag the fork already contains, by ancestry or by patch equivalence.
 synced_tag() { # gitdir head series
-  local t
+  local t pending
   while IFS= read -r t; do
     [ -n "$t" ] || continue
-    if is_ancestor "$1" "refs/tags/$t" "$2" || [ -z "$(pending_for "$1" "$2" "$t")" ]; then
+    if is_ancestor "$1" "refs/tags/$t" "$2"; then
+      printf '%s\n' "$t"
+      return 0
+    fi
+    pending=$(pending_for "$1" "$2" "$t")
+    if [ -z "$pending" ]; then
       printf '%s\n' "$t"
       return 0
     fi
@@ -200,7 +208,6 @@ dedupe() { # repo base branch prefix tag
 
 github_commit_url() { printf 'https://github.com/%s/commit/%s' "$1" "$2"; }
 
-
 replay_commit() { # commit expected-head-oid branch
   local c=$1 expected=$2 branch=$3 status om nm path body author headline
   : >"$WORK/adds.jsonl"
@@ -216,7 +223,9 @@ replay_commit() { # commit expected-head-oid branch
   headline=$(git log -1 --format=%s "$c")
   author=$(git log -1 --format='%an <%ae>' "$c")
   body=$(git log -1 --format=%b "$c")
-  body+=$'\n\n'"Co-authored-by: $author"
+  if [ "$(git log -1 --format=%ae "$c")" != "$(git var GIT_COMMITTER_IDENT | sed 's/.*<\(.*\)>.*/\1/')" ]; then
+    body+=$'\n\n'"Co-authored-by: $author"
+  fi
   jq -n --arg q "$CREATE_COMMIT_MUTATION" --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" \
     --arg headline "$headline" --arg body "$body" --arg oid "$expected" \
     --slurpfile adds "$WORK/adds.jsonl" --slurpfile dels "$WORK/dels.jsonl" \
@@ -239,7 +248,7 @@ publish_signed() { # branch base-sha
     case $oid in "" | null) die "createCommitOnBranch returned no commit for $c" ;; esac
   done
   git fetch -q origin "+refs/heads/$branch:refs/upstream-sync/published"
-  git diff --quiet HEAD refs/upstream-sync/published ||
+  [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'refs/upstream-sync/published^{tree}')" ] ||
     die "published branch $branch differs from the local tree"
 }
 
@@ -287,16 +296,22 @@ open_pr() { # branch title body-file draft base-sha
 
 pick_one() { # upstream-commit
   local c=$1 before paths attrs backup="" p pat ok=1 patterns
+  if git diff-tree --quiet "$c^" "$c"; then
+    PRESENT+="$c"$'\n'
+    return 0
+  fi
   before=$(git rev-parse HEAD)
-  if git cherry-pick -x --empty=drop "$c" >/dev/null 2>&1; then
+  if git cherry-pick -x --empty=drop "$c" >/dev/null 2>"$WORK/pick.err"; then
     if [ "$(git rev-parse HEAD)" = "$before" ]; then PRESENT+="$c"$'\n'; else APPLIED+="$c"$'\n'; fi
     return 0
   fi
   paths=$(git diff --name-only --diff-filter=U)
   git cherry-pick --abort >/dev/null 2>&1 || true
-  [ -n "$paths" ] || return 1
+  [ -n "$paths" ] || die "cherry-pick of $c failed without a conflict: $(cat "$WORK/pick.err")"
   read -r -a patterns <<<"$(printf '%s' "$UNION_PATHS" | tr '\n' ' ')"
   while IFS= read -r p; do
+    # A space or glob character would split or widen the attributes line written below.
+    case $p in *[[:space:]*?[\\]*) return 1 ;; esac
     for pat in "${patterns[@]}"; do
       # shellcheck disable=SC2254 # patterns are globs on purpose
       case $p in $pat) continue 2 ;; esac
@@ -432,6 +447,8 @@ cmd_sync() {
   else
     git remote add upstream "$upstream_url"
   fi
+  # Only upstream's tags may decide the plan; the checkout also brings the fork's own tags.
+  git for-each-ref --format='delete %(refname)' "refs/tags/$SERIES.*" | git update-ref --stdin
   git fetch -q --no-tags upstream "+refs/tags/$SERIES.*:refs/tags/$SERIES.*"
   gitdir=$(git rev-parse --absolute-git-dir)
   compute_plan "$gitdir" "$head" "$SERIES"
@@ -500,7 +517,7 @@ cmd_pin_bump() {
   base_sha=$(git rev-parse HEAD)
   git checkout -q -B "$branch"
   go mod edit "-require=$MODULE@$synced" "-replace=$MODULE=github.com/$FORK_REPO@$fork_sha"
-  bash -c "$POST_UPDATE"
+  env -u GH_TOKEN bash -c "$POST_UPDATE"
   if git diff --quiet; then
     emit up-to-date "go.mod unchanged after update"
     return 0

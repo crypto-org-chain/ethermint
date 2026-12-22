@@ -11,6 +11,10 @@ Re-runs are safe: an open PR for the same tag or an older sync branch, or a clos
 
 Create a GitHub App installed on the fork with read and write on contents, pull requests, issues and workflows. Store its id and key as the secrets `APP_ID` and `APP_PRIVATE_KEY`. The app token is needed because `GITHUB_TOKEN` cannot trigger CI on the PR and cannot push workflow files. Commits are replayed through the GraphQL API so GitHub signs them as the app; commits that touch file modes or symlinks are force-pushed unsigned and the PR body says so.
 
+Upstream commits that change `.github/workflows/` run on the sync branch with the fork's secrets before anyone reviews them. Keep `APP_ID` and `APP_PRIVATE_KEY` in an environment with required reviewers if that matters for the fork.
+
+Conflicts in files matched by the `union-paths` globs (default `CHANGELOG.md */CHANGELOG.md`) are resolved by keeping both sides; any other conflicted file stops the run.
+
 ## Caller example
 
 ```yaml
@@ -44,4 +48,4 @@ jobs:
           dry-run: ${{ inputs.dry-run || 'false' }}
 ```
 
-Run `bash .github/actions/upstream-sync/test.sh` to test the script locally; it needs only git, jq and go.
+Run `bash .github/actions/upstream-sync/test.sh` to test the script locally; it needs bash 4.4 or later (macOS ships 3.2: use `nix-shell -p bash`), git 2.45 or later, jq and go.

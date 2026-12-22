@@ -83,7 +83,8 @@ if [ "$1" = api ]; then
   exit 0
 fi
 case "$1 ${2:-}" in
-  "pr list") if [ -f "${GH_PRS:-}" ]; then cat "$GH_PRS"; else echo '[]'; fi ;;
+  "pr list") if [ -n "${GH_FAIL_PR_LIST:-}" ]; then echo "HTTP 502" >&2; exit 1; fi
+    if [ -f "${GH_PRS:-}" ]; then cat "$GH_PRS"; else echo '[]'; fi ;;
   "issue list") if [ -f "${GH_ISSUES:-}" ]; then cat "$GH_ISSUES"; else echo '[]'; fi ;;
   "pr create" | "issue create")
     while [ $# -gt 0 ]; do
@@ -146,10 +147,10 @@ run_script() { # dir subcommand [VAR=value ...]
     GITHUB_REPOSITORY=o/fork DRY_RUN=true "$@" bash "$SCRIPT" "$cmd") >"$OUT" 2>&1 && RC=0 || RC=$?
 }
 
-run_plan() { # gitdir fork-ref series [VAR=value ...]
-  local args=("$1" "$2" "$3")
-  shift 3
-  (cd "$T" && env "$@" bash "$SCRIPT" plan "${args[@]}") >"$OUT" 2>&1 && RC=0 || RC=$?
+run_query() { # plan|synced gitdir fork-ref series [VAR=value ...]
+  local args=("$1" "$2" "$3" "$4")
+  shift 4
+  (cd "$T" && env "$@" bash "$SCRIPT" "${args[@]}") >"$OUT" 2>&1 && RC=0 || RC=$?
 }
 
 run_sync() {
@@ -313,8 +314,8 @@ t_conflict_midway_opens_draft_with_remaining_list() {
   assert_log "--draft"
 }
 
-changelog_conflict_is_union_resolved() { # path
-  local path=$1 u1
+changelog_conflict_is_union_resolved() { # path [existing info/attributes]
+  local path=$1 attrs=${2:-} u1
   new_world
   ucommit "$path" $'# Changelog\n\nbase\n' "set up $path" >/dev/null
   fork_start
@@ -322,6 +323,7 @@ changelog_conflict_is_union_resolved() { # path
   git -C "$U" tag v0.55.1
   fcommit "$path" $'# Changelog\n\nfork entry\n' "f1" >/dev/null
   finish_world
+  if [ -n "$attrs" ]; then printf '%s\n' "$attrs" >"$W/.git/info/attributes"; fi
   run_sync
   assert_out "union-resolved: 1"
   assert_out "union-detail: $u1 $path"
@@ -329,10 +331,110 @@ changelog_conflict_is_union_resolved() { # path
   assert_out "would-be: opened"
   git -C "$W" show "$(sync_branch v0.55.1):$path" | grep -q "upstream entry" || fail "upstream entry lost"
   git -C "$W" show "$(sync_branch v0.55.1):$path" | grep -q "fork entry" || fail "fork entry lost"
-  if [ -f "$W/.git/info/attributes" ]; then ! grep -q 'merge=union' "$W/.git/info/attributes" || fail "attributes not restored"; fi
+  if [ -n "$attrs" ]; then
+    assert_eq "$(cat "$W/.git/info/attributes")" "$attrs" "restored attributes"
+  else
+    [ ! -e "$W/.git/info/attributes" ] || fail "attributes left behind: $(cat "$W/.git/info/attributes")"
+  fi
 }
 t_root_changelog_conflict_is_union_resolved() { changelog_conflict_is_union_resolved CHANGELOG.md; }
-t_module_changelog_conflict_is_union_resolved() { changelog_conflict_is_union_resolved x/bank/CHANGELOG.md; }
+t_module_changelog_conflict_is_union_resolved() { changelog_conflict_is_union_resolved x/bank/CHANGELOG.md '*.bin binary'; }
+
+t_changelog_conflict_with_code_conflict_stops() {
+  new_world
+  fork_start
+  local u1
+  printf '# Changelog\n\nupstream entry\n' >"$U/CHANGELOG.md"
+  u1=$(ucommit a.txt $'upstream\n' "u1")
+  git -C "$U" tag v0.55.1
+  printf '# Changelog\n\nfork entry\n' >"$FW/CHANGELOG.md"
+  fcommit a.txt $'fork\n' "f1" >/dev/null
+  finish_world
+  run_sync
+  assert_out "conflict: $u1"
+  assert_out "union-resolved: 0"
+}
+t_changelog_path_with_space_is_not_union_resolved() {
+  new_world
+  ucommit 'x/my mod/CHANGELOG.md' $'# Changelog\n\nbase\n' "set up" >/dev/null
+  fork_start
+  local u1
+  u1=$(ucommit 'x/my mod/CHANGELOG.md' $'# Changelog\n\nupstream entry\n' "u1")
+  git -C "$U" tag v0.55.1
+  fcommit 'x/my mod/CHANGELOG.md' $'# Changelog\n\nfork entry\n' "f1" >/dev/null
+  finish_world
+  run_sync
+  assert_out "conflict: $u1"
+  assert_out "union-resolved: 0"
+}
+
+t_empty_upstream_commit_counts_as_present() {
+  new_world
+  fork_start
+  ucommit x.txt $'x\n' "u1" >/dev/null
+  git -C "$U" commit -q --allow-empty -m "trigger ci"
+  local empty
+  empty=$(git -C "$U" rev-parse HEAD)
+  ucommit y.txt $'y\n' "u3" >/dev/null
+  git -C "$U" tag v0.55.1
+  finish_world
+  run_sync
+  assert_rc 0
+  assert_out "picked: 2"
+  assert_out "already-present: 1"
+  assert_out "conflict: none"
+  assert_out "${empty:0:12}"
+}
+
+t_pick_failure_without_conflict_stops_the_run() {
+  new_world
+  fork_start
+  ucommit x.txt $'x\n' "u1" >/dev/null
+  git -C "$U" tag v0.55.1
+  finish_world
+  printf 'local\n' >"$W/x.txt"
+  run_sync
+  [ "$RC" != 0 ] || fail "a failed pick with no conflict must stop the run"
+  assert_out "failed without a conflict"
+  assert_not_out "would-be: issue"
+}
+
+t_fork_only_series_tag_is_ignored() {
+  new_world
+  fork_start
+  ucommit x.txt $'x\n' "u1" >/dev/null
+  git -C "$U" tag v0.55.1
+  fcommit f.txt $'f\n' "f1" >/dev/null
+  git -C "$FW" tag v0.55.9
+  finish_world
+  run_sync
+  assert_out "latest: v0.55.1"
+  assert_out "picked: 1"
+}
+
+# shellcheck disable=SC2016 # backticks are literal Markdown
+t_upstream_subject_stays_inside_code_span() {
+  local body
+  new_world
+  fork_start
+  ucommit x.txt $'x\n' 'u1 `rm -rf` @someone </details> [x](https://e.example)' >/dev/null
+  git -C "$U" tag v0.55.1
+  finish_world
+  run_sync
+  body=$(sed -n '/^--- body ---$/,/^--- end body ---$/p' "$OUT")
+  case $body in *'`u1 rm -rf @someone </details> [x](https://e.example)`'*) ;; *) fail "subject not kept in one code span" ;; esac
+  case $body in *'`rm -rf`'*) fail "subject backticks reached the body" ;; esac
+}
+
+t_synced_fails_when_fork_shares_no_history() {
+  new_world
+  git -C "$U" tag v1.17.1
+  git -C "$U" checkout -q --orphan unrelated
+  ucommit z.txt $'z\n' "unrelated root" >/dev/null
+  run_query synced "$U/.git" refs/heads/unrelated v1.17
+  [ "$RC" != 0 ] || fail "synced must fail when the pending list cannot be computed"
+  assert_out "no merge base"
+}
 
 t_prerelease_tags_only_with_prerelease_true() {
   new_world
@@ -345,9 +447,9 @@ t_prerelease_tags_only_with_prerelease_true() {
   git -C "$U" tag v0.56.0
   git -C "$U" tag 'v0.55.9+meta'
   git -C "$U" tag v0.55.x
-  run_plan "$U/.git" refs/heads/fork v0.55
+  run_query plan "$U/.git" refs/heads/fork v0.55
   assert_out "latest: v0.55.1"
-  run_plan "$U/.git" refs/heads/fork v0.55 PRERELEASE=true
+  run_query plan "$U/.git" refs/heads/fork v0.55 PRERELEASE=true
   assert_out "latest: v0.55.2-rc.1"
   assert_out "pending: 2"
 }
@@ -375,6 +477,17 @@ t_dedupe_against_existing_prs() {
   dedupe_case "[{\"number\":10,\"state\":\"CLOSED\",\"headRefName\":\"$head/v0.55.0\",\"title\":\"older rejected\"}]" dry-run
   dedupe_case "[{\"number\":11,\"state\":\"OPEN\",\"headRefName\":\"upstream-sync/$BASE_BRANCH-pos/v0.55.0\",\"title\":\"other base\"}]" dry-run
   dedupe_case '[]' dry-run
+}
+
+t_dedupe_stops_when_pr_list_fails() {
+  new_world
+  fork_start
+  ucommit x.txt $'x\n' "u1" >/dev/null
+  git -C "$U" tag v0.55.1
+  finish_world
+  run_sync GH_FAIL_PR_LIST=1
+  [ "$RC" != 0 ] || fail "a failed PR lookup must stop the run"
+  assert_not_out "would-be:"
 }
 
 t_dedupe_title_matches_whole_tag_only() {
@@ -462,6 +575,13 @@ t_pin_bump_up_to_date_when_required_is_synced() {
   assert_eq "$(git -C "$C" rev-parse --abbrev-ref HEAD)" main "no branch is made"
 }
 
+t_pin_bump_skips_rejected_pr_for_same_version() {
+  pin_world ancestor v1.17.9
+  echo '[{"number":2,"state":"CLOSED","headRefName":"pin-bump/go-ethereum/v1.17.11","title":"chore(deps): bump go-ethereum to v1.17.11"}]' >"$GH_PRS"
+  run_pin
+  assert_out "result: skipped-rejected"
+}
+
 t_pin_bump_skips_open_pr_for_same_version() {
   pin_world ancestor v1.17.9
   echo '[{"number":2,"state":"OPEN","headRefName":"human/geth","title":"chore(deps): bump go-ethereum to v1.17.11"}]' >"$GH_PRS"
@@ -483,6 +603,14 @@ t_validation_rejects_bad_inputs() {
   [ "$RC" != 0 ] || fail "upstream with shell characters must fail"
   run_script "$W" sync UPSTREAM=o/up SERIES=v0.55 BASE=main DRY_RUN=maybe
   [ "$RC" != 0 ] || fail "dry-run must be true or false"
+  local pin=(UPSTREAM=o/up SERIES=v1.17 BASE=main MODULE=github.com/ethereum/go-ethereum FORK_REPO=o/geth FORK_BRANCH=release/1.17)
+  run_script "$W" pin-bump "${pin[@]}" MODULE='github.com/x;rm'
+  assert_out "module 'github.com/x;rm' has unexpected characters"
+  run_script "$W" pin-bump "${pin[@]}" FORK_REPO='o/geth x'
+  assert_out "must be owner/repo"
+  run_script "$W" pin-bump "${pin[@]}" FORK_BRANCH=-evil
+  [ "$RC" != 0 ] || fail "fork branch starting with dash must fail"
+  assert_out "fork-branch"
 }
 
 t_api_safety_flags_exec_bit_and_symlink() {
