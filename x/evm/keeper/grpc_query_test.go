@@ -1145,6 +1145,29 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceTx() {
 			enableFeemarket: false,
 		},
 		{
+			msg: "predecessor pays its gas fee, leaving too little for the traced tx",
+			malleate: func() {
+				fee := uint256.MustFromBig(txMsg.GetFee())
+				suite.App.EvmKeeper.SetBalance(suite.Ctx, suite.Address, *fee, types.DefaultEVMDenom)
+				traceConfig = nil
+				predecessors = []*types.MsgEthereumTx{txMsg}
+			},
+			expPass:         false,
+			enableFeemarket: true,
+		},
+		{
+			msg: "predecessor pays its gas fee, balance covers both txs",
+			malleate: func() {
+				fee := uint256.MustFromBig(new(big.Int).Mul(txMsg.GetFee(), big.NewInt(2)))
+				suite.App.EvmKeeper.SetBalance(suite.Ctx, suite.Address, *fee, types.DefaultEVMDenom)
+				traceConfig = nil
+				predecessors = []*types.MsgEthereumTx{txMsg}
+			},
+			expPass:         true,
+			traceResponse:   `{"gas":34828,"failed":false,"returnValue":"0x0000000000000000000000000000000000000000000000000000000000000001","structLogs":[{"pc":0,"op":"PUSH1","gas`,
+			enableFeemarket: true,
+		},
+		{
 			msg: "invalid trace config - Negative Limit",
 			malleate: func() {
 				traceConfig = &types.TraceConfig{
