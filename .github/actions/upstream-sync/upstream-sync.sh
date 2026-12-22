@@ -9,7 +9,7 @@ CREATE_COMMIT_MUTATION='mutation($input: CreateCommitOnBranchInput!) { createCom
 
 : "${PRERELEASE:=false}"
 : "${DRY_RUN:=false}"
-: "${UNION_PATHS:=CHANGELOG.md}"
+: "${UNION_PATHS:=CHANGELOG.md */CHANGELOG.md}"
 : "${POST_UPDATE:=go mod tidy}"
 
 WORK=""
@@ -286,7 +286,7 @@ open_pr() { # branch title body-file draft base-sha
 }
 
 pick_one() { # upstream-commit
-  local c=$1 before paths attrs backup="" p ok=1
+  local c=$1 before paths attrs backup="" p pat ok=1 patterns
   before=$(git rev-parse HEAD)
   if git cherry-pick -x --empty=drop "$c" >/dev/null 2>&1; then
     if [ "$(git rev-parse HEAD)" = "$before" ]; then PRESENT+="$c"$'\n'; else APPLIED+="$c"$'\n'; fi
@@ -295,8 +295,13 @@ pick_one() { # upstream-commit
   paths=$(git diff --name-only --diff-filter=U)
   git cherry-pick --abort >/dev/null 2>&1 || true
   [ -n "$paths" ] || return 1
+  read -r -a patterns <<<"$(printf '%s' "$UNION_PATHS" | tr '\n' ' ')"
   while IFS= read -r p; do
-    case " $(printf '%s' "$UNION_PATHS" | tr '\n' ' ') " in *" $p "*) ;; *) return 1 ;; esac
+    for pat in "${patterns[@]}"; do
+      # shellcheck disable=SC2254 # patterns are globs on purpose
+      case $p in $pat) continue 2 ;; esac
+    done
+    return 1
   done <<<"$paths"
   attrs=$(git rev-parse --git-path info/attributes)
   mkdir -p "$(dirname "$attrs")"

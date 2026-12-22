@@ -313,23 +313,26 @@ t_conflict_midway_opens_draft_with_remaining_list() {
   assert_log "--draft"
 }
 
-t_changelog_only_conflict_is_union_resolved() {
+changelog_conflict_is_union_resolved() { # path
+  local path=$1 u1
   new_world
+  ucommit "$path" $'# Changelog\n\nbase\n' "set up $path" >/dev/null
   fork_start
-  local u1
-  u1=$(ucommit CHANGELOG.md $'# Changelog\n\nupstream entry\n' "u1")
+  u1=$(ucommit "$path" $'# Changelog\n\nupstream entry\n' "u1")
   git -C "$U" tag v0.55.1
-  fcommit CHANGELOG.md $'# Changelog\n\nfork entry\n' "f1" >/dev/null
+  fcommit "$path" $'# Changelog\n\nfork entry\n' "f1" >/dev/null
   finish_world
   run_sync
   assert_out "union-resolved: 1"
-  assert_out "union-detail: $u1 CHANGELOG.md"
+  assert_out "union-detail: $u1 $path"
   assert_out "conflict: none"
   assert_out "would-be: opened"
-  git -C "$W" show "$(sync_branch v0.55.1):CHANGELOG.md" | grep -q "upstream entry" || fail "upstream entry lost"
-  git -C "$W" show "$(sync_branch v0.55.1):CHANGELOG.md" | grep -q "fork entry" || fail "fork entry lost"
+  git -C "$W" show "$(sync_branch v0.55.1):$path" | grep -q "upstream entry" || fail "upstream entry lost"
+  git -C "$W" show "$(sync_branch v0.55.1):$path" | grep -q "fork entry" || fail "fork entry lost"
   if [ -f "$W/.git/info/attributes" ]; then ! grep -q 'merge=union' "$W/.git/info/attributes" || fail "attributes not restored"; fi
 }
+t_root_changelog_conflict_is_union_resolved() { changelog_conflict_is_union_resolved CHANGELOG.md; }
+t_module_changelog_conflict_is_union_resolved() { changelog_conflict_is_union_resolved x/bank/CHANGELOG.md; }
 
 t_prerelease_tags_only_with_prerelease_true() {
   new_world

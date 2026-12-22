@@ -20,8 +20,8 @@ inputs:
     description: Branch to sync (sync mode) or branch that receives the bump PR (pin-bump mode).
     required: true
   union-paths:
-    description: Newline-separated paths whose conflicts are resolved by keeping both sides.
-    default: CHANGELOG.md
+    description: Space- or newline-separated path globs whose conflicts are resolved by keeping both sides.
+    default: CHANGELOG.md */CHANGELOG.md
   module:
     description: Go module path to bump (pin-bump mode).
     default: ""
