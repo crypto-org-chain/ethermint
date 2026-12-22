@@ -941,20 +941,27 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceCall_Caps() {
 	args, overrides := suite.loopCallArgs()
 	testCases := []struct {
 		name          string
-		timeoutCap    time.Duration
-		limitCap      int32
+		malleate      func(k *keeper.Keeper)
 		timeout       string
 		expCode       codes.Code
 		expStructLogs int
 	}{
-		{"timeout above the cap is clamped", time.Nanosecond, 256 << 20, "1h", codes.DeadlineExceeded, 0},
-		// The StructLogger stops once its output passes the limit, so it keeps one entry.
-		{"unset limit gets the output cap", 30 * time.Second, 1, "", codes.OK, 1},
+		{
+			"timeout above the cap is clamped",
+			func(k *keeper.Keeper) { k.SetTraceTimeoutCapForTest(time.Nanosecond) },
+			"1h", codes.DeadlineExceeded, 0,
+		},
+		{
+			// The StructLogger stops once its output passes the limit, so it keeps one entry.
+			"unset limit gets the output cap",
+			func(k *keeper.Keeper) { k.SetTraceLimitCapForTest(1) },
+			"", codes.OK, 1,
+		},
 	}
 	for _, tc := range testCases {
 		suite.Run(tc.name, func() {
 			suite.SetupTest()
-			defer keeper.SetTraceCapsForTest(tc.timeoutCap, tc.limitCap)()
+			tc.malleate(suite.App.EvmKeeper)
 
 			res, err := suite.App.EvmKeeper.TraceCall(suite.Ctx, &types.QueryTraceCallRequest{
 				Args:            args,

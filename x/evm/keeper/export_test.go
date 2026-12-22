@@ -19,9 +19,12 @@ func (k Keeper) GetAccessListExcludesForTest(ctx sdk.Context, args types.Transac
 	return k.getAccessListExcludes(ctx, args, cfg)
 }
 
-// SetTraceCapsForTest lowers the trace caps and returns a func that restores them.
-func SetTraceCapsForTest(timeout time.Duration, limit int32) (restore func()) {
-	prevTimeout, prevLimit := maxTraceTimeout, maxTraceLimit
-	maxTraceTimeout, maxTraceLimit = timeout, limit
-	return func() { maxTraceTimeout, maxTraceLimit = prevTimeout, prevLimit }
+// SetTraceTimeoutCapForTest sets the trace timeout cap for use in tests.
+func (k *Keeper) SetTraceTimeoutCapForTest(timeout time.Duration) {
+	k.traceCaps.timeout = timeout
+}
+
+// SetTraceLimitCapForTest sets the StructLogger output cap for use in tests.
+func (k *Keeper) SetTraceLimitCapForTest(limit int32) {
+	k.traceCaps.limit = limit
 }

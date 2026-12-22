@@ -50,14 +50,16 @@ import (
 var _ types.QueryServer = Keeper{}
 
 const (
-	defaultTraceTimeout = 5 * time.Second
+	defaultTraceTimeout       = 5 * time.Second
+	maxTraceTimeout           = 30 * time.Second
+	maxTraceLimit       int32 = 256 << 20 // bytes of StructLogger output
 )
 
-// Caps on trace timeout and StructLogger output; vars so tests can lower them.
-var (
-	maxTraceTimeout       = 30 * time.Second
-	maxTraceLimit   int32 = 256 << 20 // bytes of StructLogger output; 0 (unlimited) also gets this cap
-)
+// traceCaps bounds the caller-chosen timeout and StructLogger output of each traced tx.
+type traceCaps struct {
+	timeout time.Duration
+	limit   int32
+}
 
 // Account implements the Query/Account gRPC method
 func (k Keeper) Account(c context.Context, req *types.QueryAccountRequest) (*types.QueryAccountResponse, error) {
@@ -543,7 +545,7 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 			// The replay runs on the parent block's state, so store the parent hash first, as geth's tracers do.
 			k.ProcessParentBlockHash(ctx)
 			signer := ethtypes.MakeSigner(cfg.ChainConfig, big.NewInt(ctx.BlockHeight()), uint64(ctx.BlockTime().Unix())) //#nosec G115
-			tracer, err := newTacer(&logger.Config{Limit: int(maxTraceLimit)}, cfg.ChainConfig, cfg.TxConfig, traceConfig)
+			tracer, err := newTacer(&logger.Config{Limit: k.traceCaps.outputLimit(0)}, cfg.ChainConfig, cfg.TxConfig, traceConfig)
 			if err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
@@ -789,11 +791,11 @@ func (k *Keeper) prepareTrace(
 		DisableStorage:   traceConfig.DisableStorage,
 		DisableStack:     traceConfig.DisableStack,
 		EnableReturnData: traceConfig.EnableReturnData,
-		Limit:            traceOutputLimit(traceConfig.Limit),
+		Limit:            k.traceCaps.outputLimit(traceConfig.Limit),
 		Overrides:        overrides,
 	}
 
-	timeout, err := traceTimeout(traceConfig.Timeout)
+	timeout, err := k.traceCaps.parseTimeout(traceConfig.Timeout)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -851,7 +853,7 @@ func (k *Keeper) prepareTrace(
 	return &result, txConfig.LogIndex + uint(len(res.Logs)), nil
 }
 
-func traceTimeout(requested string) (time.Duration, error) {
+func (c traceCaps) parseTimeout(requested string) (time.Duration, error) {
 	if requested == "" {
 		return defaultTraceTimeout, nil
 	}
@@ -859,12 +861,13 @@ func traceTimeout(requested string) (time.Duration, error) {
 	if err != nil {
 		return 0, status.Errorf(codes.InvalidArgument, "timeout value: %s", err.Error())
 	}
-	return min(timeout, maxTraceTimeout), nil
+	return min(timeout, c.timeout), nil
 }
 
-func traceOutputLimit(requested int32) int {
-	if requested <= 0 || requested > maxTraceLimit {
-		return int(maxTraceLimit)
+// outputLimit maps 0 (unlimited) to the cap as well.
+func (c traceCaps) outputLimit(requested int32) int {
+	if requested <= 0 || requested > c.limit {
+		return int(c.limit)
 	}
 	return int(requested)
 }

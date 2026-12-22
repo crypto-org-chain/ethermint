@@ -92,6 +92,8 @@ type Keeper struct {
 
 	// queryMaxGasLimit max amount of gas allowed during a single tx execution, 0 means no limit
 	queryMaxGasLimit uint64
+
+	traceCaps traceCaps
 }
 
 // NewKeeper generates new evm module keeper
@@ -131,6 +133,7 @@ func NewKeeper(
 		legacyParams:      legacyParams,
 		customContractFns: customContractFns,
 		queryMaxGasLimit:  queryMaxGasLimit,
+		traceCaps:         traceCaps{timeout: maxTraceTimeout, limit: maxTraceLimit},
 	}
 }
 
