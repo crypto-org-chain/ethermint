@@ -2758,114 +2758,77 @@ func (suite *GRPCServerTestSuiteSuite) TestSimulateV1_GasCapEnforced_ClampedGasC
 	suite.Require().NotEmpty(resp.Result)
 }
 
-// TestSimulator_BlockHash_BaseNum exercises the base-block hash lookup path in getHashFn
-// by executing a contract that calls BLOCKHASH(baseNum).
-func (suite *GRPCServerTestSuiteSuite) TestSimulator_BlockHash_BaseNum() {
-	suite.SetupTest()
-	suite.App.EvmKeeper.BeginBlock(suite.Ctx)
+// TestSimulator_BlockHash checks the hashes simulated blocks see through BLOCKHASH and the EIP-2935
+// history contract: the base block's stored hash, and earlier simulated blocks' header hashes.
+func (suite *GRPCServerTestSuiteSuite) TestSimulator_BlockHash() {
+	baseHash := common.BytesToHash([]byte("base block"))
+	// The base block is height 1, so the simulated blocks are 2 and 3.
+	const baseNum, firstSimNum = 1, 2
+	blockhashTarget := tests.GenerateAddress()
+	blockhashCall := func(num byte) (common.Address, *hexutil.Bytes) {
+		// PUSH1 num, BLOCKHASH, PUSH1 0, MSTORE, PUSH1 32, PUSH1 0, RETURN
+		code := hexutil.Bytes{0x60, num, 0x40, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3}
+		return blockhashTarget, &code
+	}
+	historyCall := func(byte) (common.Address, *hexutil.Bytes) {
+		return ethparams.HistoryStorageAddress, nil
+	}
+	firstSimHash := func(blocks []simulatedBlock) common.Hash { return blocks[0].Hash }
 
-	from := suite.Address
-	target := tests.GenerateAddress()
-
-	// Contract: PUSH1 baseNum, BLOCKHASH, STOP
-	// baseNum = suite.Ctx.BlockHeight() = 1 in the default test setup.
-	baseNum := byte(suite.Ctx.BlockHeight())
-	blockhashCode := hexutil.Bytes{0x60, baseNum, 0x40, 0x00}
-	stateOverride := rpctypes.SimStateOverride{
-		target: rpctypes.SimOverrideAccount{Code: &blockhashCode},
+	testCases := []struct {
+		name    string
+		target  func(num byte) (common.Address, *hexutil.Bytes)
+		num     byte
+		inBlock int
+		expHash func(blocks []simulatedBlock) common.Hash
+	}{
+		{"BLOCKHASH of the base block", blockhashCall, baseNum, 0, func([]simulatedBlock) common.Hash { return baseHash }},
+		{"BLOCKHASH before the base block", blockhashCall, 0, 0, func([]simulatedBlock) common.Hash { return common.Hash{} }},
+		{"BLOCKHASH of an earlier simulated block", blockhashCall, firstSimNum, 1, firstSimHash},
+		{"history contract read of the base block", historyCall, baseNum, 0, func([]simulatedBlock) common.Hash { return baseHash }},
+		{"history contract read of an earlier simulated block", historyCall, firstSimNum, 1, firstSimHash},
 	}
 
-	callJSON, err := json.Marshal(map[string]interface{}{
-		"from":  from.Hex(),
-		"to":    target.Hex(),
-		"gas":   hexutil.EncodeUint64(100_000),
-		"value": hexutil.EncodeBig(big.NewInt(0)),
-	})
-	suite.Require().NoError(err)
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			suite.Require().Equal(int64(baseNum), suite.Ctx.BlockHeight())
+			suite.Ctx = suite.Ctx.WithHeaderHash(baseHash.Bytes())
+			suite.Require().NoError(suite.App.EvmKeeper.BeginBlock(suite.Ctx))
+			suite.Require().NoError(suite.App.EvmKeeper.EndBlock(suite.Ctx))
 
-	opts := rpctypes.SimOpts{
-		BlockStateCalls: []rpctypes.SimBlock{
-			{StateOverrides: &stateOverride, Calls: []json.RawMessage{callJSON}},
-		},
+			to, code := tc.target(tc.num)
+			input := hexutil.Bytes(common.BigToHash(big.NewInt(int64(tc.num))).Bytes())
+			callJSON, err := json.Marshal(map[string]interface{}{
+				"from":  suite.Address.Hex(),
+				"to":    to.Hex(),
+				"gas":   hexutil.EncodeUint64(100_000),
+				"input": input,
+			})
+			suite.Require().NoError(err)
+
+			blocks := make([]rpctypes.SimBlock, 2)
+			blocks[tc.inBlock].Calls = []json.RawMessage{callJSON}
+			if code != nil {
+				blocks[tc.inBlock].StateOverrides = &rpctypes.SimStateOverride{to: rpctypes.SimOverrideAccount{Code: code}}
+			}
+			resp, err := suite.simulateRequest(rpctypes.SimOpts{BlockStateCalls: blocks}, suite.ctxBaseHeader(25_000_000), 25_000_000)
+			suite.Require().NoError(err)
+			suite.Require().Empty(resp.ErrorMessage)
+
+			var results []simulatedBlock
+			suite.Require().NoError(json.Unmarshal(resp.Result, &results))
+			suite.Require().Len(results, 2)
+			call := results[tc.inBlock].Calls[0]
+			suite.Require().Equal(hexutil.Uint64(ethtypes.ReceiptStatusSuccessful), call.Status)
+			suite.Require().Equal(tc.expHash(results).Bytes(), []byte(call.ReturnValue))
+		})
 	}
-	baseHeader := suite.ctxBaseHeader(25_000_000)
-	resp, err := suite.simulateRequest(opts, baseHeader, 25_000_000)
-	suite.Require().NoError(err)
-	suite.Require().NotEmpty(resp.Result)
 }
 
-// TestSimulator_BlockHash_Fallback exercises the keeper-fallback path in getHashFn
-// by querying a block number that is neither a simulated header nor the base block.
-func (suite *GRPCServerTestSuiteSuite) TestSimulator_BlockHash_Fallback() {
-	suite.SetupTest()
-	suite.App.EvmKeeper.BeginBlock(suite.Ctx)
-
-	from := suite.Address
-	target := tests.GenerateAddress()
-
-	// PUSH1 0, BLOCKHASH, STOP — queries block 0 which is before the base block (1).
-	blockhashCode := hexutil.Bytes{0x60, 0x00, 0x40, 0x00}
-	stateOverride := rpctypes.SimStateOverride{
-		target: rpctypes.SimOverrideAccount{Code: &blockhashCode},
-	}
-
-	callJSON, err := json.Marshal(map[string]interface{}{
-		"from":  from.Hex(),
-		"to":    target.Hex(),
-		"gas":   hexutil.EncodeUint64(100_000),
-		"value": hexutil.EncodeBig(big.NewInt(0)),
-	})
-	suite.Require().NoError(err)
-
-	opts := rpctypes.SimOpts{
-		BlockStateCalls: []rpctypes.SimBlock{
-			{StateOverrides: &stateOverride, Calls: []json.RawMessage{callJSON}},
-		},
-	}
-	baseHeader := suite.ctxBaseHeader(25_000_000)
-	resp, err := suite.simulateRequest(opts, baseHeader, 25_000_000)
-	suite.Require().NoError(err)
-	suite.Require().NotEmpty(resp.Result)
-}
-
-// TestSimulator_BlockHash_PrevHeaders exercises the prevHeaders match path in getHashFn.
-// Block 2 queries BLOCKHASH of the first simulated block (number = baseNum+1).
-func (suite *GRPCServerTestSuiteSuite) TestSimulator_BlockHash_PrevHeaders() {
-	suite.SetupTest()
-	suite.App.EvmKeeper.BeginBlock(suite.Ctx)
-
-	from := suite.Address
-	target := tests.GenerateAddress()
-
-	// The first simulated block gets number = baseNum+1.
-	// suite.Ctx.BlockHeight() == 1 → first simulated block is at number 2.
-	firstSimBlockNum := byte(suite.Ctx.BlockHeight() + 1)
-	// Contract: PUSH1 firstSimBlockNum, BLOCKHASH, STOP
-	blockhashCode := hexutil.Bytes{0x60, firstSimBlockNum, 0x40, 0x00}
-	stateOverride := rpctypes.SimStateOverride{
-		target: rpctypes.SimOverrideAccount{Code: &blockhashCode},
-	}
-
-	callJSON, err := json.Marshal(map[string]interface{}{
-		"from":  from.Hex(),
-		"to":    target.Hex(),
-		"gas":   hexutil.EncodeUint64(100_000),
-		"value": hexutil.EncodeBig(big.NewInt(0)),
-	})
-	suite.Require().NoError(err)
-
-	// First block (number 2): empty — just to populate prevHeaders.
-	// Second block (number 3): has the BLOCKHASH contract call.
-	opts := rpctypes.SimOpts{
-		BlockStateCalls: []rpctypes.SimBlock{
-			{},
-			{StateOverrides: &stateOverride, Calls: []json.RawMessage{callJSON}},
-		},
-	}
-	baseHeader := suite.ctxBaseHeader(25_000_000)
-	resp, err := suite.simulateRequest(opts, baseHeader, 25_000_000)
-	suite.Require().NoError(err)
-	suite.Require().NotEmpty(resp.Result)
+type simulatedBlock struct {
+	Hash  common.Hash              `json:"hash"`
+	Calls []rpctypes.SimCallResult `json:"calls"`
 }
 
 // TestSimulator_SanitizeChain_BlockSpanTooLarge exercises the "too many blocks" error
