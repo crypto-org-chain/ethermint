@@ -35,6 +35,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
 	"github.com/pkg/errors"
+	"golang.org/x/net/netutil"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -68,6 +69,16 @@ const (
 // eth_subscribe subscriptions on a single WebSocket connection. Each
 // subscription holds a per-connection entry and a streaming goroutine
 const maxSubscriptionsPerConn = 500
+
+const (
+	// wsReadLimit matches go-ethereum's HTTP body limit, which every forwarded message must pass anyway.
+	wsReadLimit = 5 << 20
+	// wsWriteTimeout matches go-ethereum's RPC write timeout.
+	wsWriteTimeout = 10 * time.Second
+	wsPingInterval = 30 * time.Second
+	// wsProxyMaxIdleConns stays small: idle forwarding conns count against the HTTP max-open-connections.
+	wsProxyMaxIdleConns = 16
+)
 
 type WebsocketsServer interface {
 	Start() error
@@ -113,6 +124,11 @@ type websocketsServer struct {
 	httpSrv  *http.Server
 
 	readHeaderTimeout time.Duration
+	maxOpenConns      int
+	proxy             *http.Client
+	// Zero disables the write deadline or the pings and idle read deadline.
+	writeTimeout time.Duration
+	pingInterval time.Duration
 
 	wsOriginAllowAll bool
 	wsOrigins        map[string]struct{}
@@ -139,6 +155,10 @@ func NewWebsocketsServer(
 		api:               newPubSubAPI(ctx, clientCtx, logger, stream),
 		logger:            logger,
 		readHeaderTimeout: cfg.JSONRPC.HTTPTimeout,
+		maxOpenConns:      cfg.JSONRPC.MaxOpenConnections,
+		proxy:             newProxyClient(cfg.JSONRPC.HTTPTimeout),
+		writeTimeout:      wsWriteTimeout,
+		pingInterval:      wsPingInterval,
 		wsOriginAllowAll:  allowAll,
 		wsOrigins:         origins,
 		allowedAPIs:       buildAllowedAPIs(cfg.JSONRPC.API),
@@ -153,6 +173,9 @@ func (s *websocketsServer) Start() error {
 	ln, err := net.Listen("tcp", s.wsAddr)
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s for WS: %w", s.wsAddr, err)
+	}
+	if s.maxOpenConns > 0 {
+		ln = netutil.LimitListener(ln, s.maxOpenConns)
 	}
 
 	s.httpSrv = &http.Server{Handler: ws, ReadHeaderTimeout: s.readHeaderTimeout}
@@ -191,7 +214,11 @@ func (s *websocketsServer) Stop(ctx context.Context) error {
 	if s.httpSrv == nil {
 		return nil
 	}
-	return s.httpSrv.Shutdown(ctx)
+	err := s.httpSrv.Shutdown(ctx)
+	if s.proxy != nil {
+		s.proxy.CloseIdleConnections()
+	}
+	return err
 }
 
 func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -206,11 +233,44 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.logger.Debug("websocket upgrade failed", "error", err.Error())
 		return
 	}
+	conn.SetReadLimit(wsReadLimit)
 
-	s.readLoop(&wsConn{
-		mux:  new(sync.Mutex),
-		conn: conn,
+	wsConn := &wsConn{
+		mux:          new(sync.Mutex),
+		conn:         conn,
+		writeTimeout: s.writeTimeout,
+	}
+	if s.pingInterval <= 0 {
+		s.readLoop(wsConn)
+		return
+	}
+
+	// A pong is due before the next ping, so a peer that stops answering is dropped.
+	wsConn.readTimeout = 2 * s.pingInterval
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsConn.readTimeout))
 	})
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() { s.pingLoop(wsConn, done) })
+	defer wg.Wait()
+	defer close(done)
+	s.readLoop(wsConn)
+}
+
+func (s *websocketsServer) pingLoop(wsConn *wsConn, done <-chan struct{}) {
+	ticker := time.NewTicker(s.pingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if err := wsConn.WritePing(); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (s *websocketsServer) sendErrResponse(wsConn *wsConn, msg string) {
@@ -256,13 +316,32 @@ func errCode(err error) int {
 type wsConn struct {
 	conn *websocket.Conn
 	mux  *sync.Mutex
+	// Zero disables the deadline.
+	writeTimeout time.Duration
+	readTimeout  time.Duration
 }
 
+// WriteJSON fails once a peer stops reading for writeTimeout, which releases the lock for other writers.
 func (w *wsConn) WriteJSON(v interface{}) error {
 	w.mux.Lock()
 	defer w.mux.Unlock()
 
+	if err := w.conn.SetWriteDeadline(w.deadline(w.writeTimeout)); err != nil {
+		return err
+	}
 	return w.conn.WriteJSON(v)
+}
+
+// WritePing needs no lock: gorilla allows WriteControl concurrently with other writes.
+func (w *wsConn) WritePing() error {
+	return w.conn.WriteControl(websocket.PingMessage, nil, w.deadline(w.writeTimeout))
+}
+
+func (w *wsConn) deadline(timeout time.Duration) time.Time {
+	if timeout <= 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(timeout)
 }
 
 func (w *wsConn) Close() error {
@@ -272,9 +351,12 @@ func (w *wsConn) Close() error {
 	return w.conn.Close()
 }
 
+// ReadMessage is not protected by the write mutex. The idle deadline restarts here rather than
+// running while a request is handled, since requests are handled one at a time.
 func (w *wsConn) ReadMessage() (messageType int, p []byte, err error) {
-	// not protected by write mutex
-
+	if err := w.conn.SetReadDeadline(w.deadline(w.readTimeout)); err != nil {
+		return 0, nil, err
+	}
 	return w.conn.ReadMessage()
 }
 
@@ -630,6 +712,15 @@ func (s *websocketsServer) tcpGetAndSendResponse(wsConn *wsConn, mb []byte) erro
 	return wsConn.WriteJSON(body)
 }
 
+// newProxyClient forwards to this node's own JSON-RPC server; a zero timeout waits forever,
+// matching http-timeout.
+func newProxyClient(timeout time.Duration) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	tr.MaxIdleConnsPerHost = wsProxyMaxIdleConns
+	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
 func (s *websocketsServer) tcpGetResponse(mb []byte) (json.RawMessage, error) {
 	req, err := http.NewRequestWithContext(context.Background(), "POST", "http://"+s.rpcAddr, bytes.NewBuffer(mb))
 	if err != nil {
@@ -637,8 +728,7 @@ func (s *websocketsServer) tcpGetResponse(mb []byte) (json.RawMessage, error) {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := s.proxy.Do(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "Could not perform request")
 	}

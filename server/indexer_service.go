@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cometbft/cometbft/libs/service"
@@ -36,6 +37,8 @@ const (
 	// https://github.com/cometbft/cometbft/blob/v0.37.4/rpc/core/env.go#L193
 	NotFoundErr          = "is not available"
 	ErrorBackoffDuration = 1 * time.Second
+
+	unsubscribeTimeout = 5 * time.Second
 )
 
 // EVMIndexerService indexes transactions for json-rpc service.
@@ -45,6 +48,10 @@ type EVMIndexerService struct {
 	txIdxr   ethermint.EVMTxIndexer
 	client   rpcclient.Client
 	allowGap bool
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // NewEVMIndexerService returns a new service instance.
@@ -53,48 +60,27 @@ func NewEVMIndexerService(
 	client rpcclient.Client,
 	allowGap bool,
 ) *EVMIndexerService {
-	is := &EVMIndexerService{txIdxr: txIdxr, client: client, allowGap: allowGap}
+	ctx, cancel := context.WithCancel(context.Background())
+	is := &EVMIndexerService{
+		txIdxr:   txIdxr,
+		client:   client,
+		allowGap: allowGap,
+		ctx:      ctx,
+		cancel:   cancel,
+		done:     make(chan struct{}),
+	}
 	is.BaseService = *service.NewBaseService(nil, ServiceName, is)
 	return is
 }
 
-// OnStart implements service.Service by subscribing for new blocks
-// and indexing them by events.
+// OnStart implements service.Service by subscribing for new blocks and
+// indexing them in the background until the service is stopped.
 func (eis *EVMIndexerService) OnStart() error {
-	ctx := context.Background()
-	status, err := eis.client.Status(ctx)
+	status, err := eis.client.Status(eis.ctx)
 	if err != nil {
 		return err
 	}
 	latestBlock := status.SyncInfo.LatestBlockHeight
-	newBlockSignal := make(chan struct{}, 1)
-
-	// Use SubscribeUnbuffered here to ensure both subscriptions does not get
-	// canceled due to not pulling messages fast enough. Cause this might
-	// sometimes happen when there are no other subscribers.
-	blockHeadersChan, err := eis.client.Subscribe(
-		ctx,
-		ServiceName,
-		types.QueryForEvent(types.EventNewBlockHeader).String(),
-		0)
-	if err != nil {
-		return err
-	}
-
-	go func() {
-		for {
-			msg := <-blockHeadersChan
-			eventDataHeader := msg.Data.(types.EventDataNewBlockHeader)
-			if eventDataHeader.Header.Height > latestBlock {
-				latestBlock = eventDataHeader.Header.Height
-				// notify
-				select {
-				case newBlockSignal <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
 
 	lastBlock, err := eis.txIdxr.LastIndexedBlock()
 	if err != nil {
@@ -114,12 +100,60 @@ func (eis *EVMIndexerService) OnStart() error {
 		lastBlock = 1
 	}
 
+	// Unbuffered, so the subscription is never canceled for not pulling messages fast
+	// enough; in exchange it must be drained until unsubscribed, or it blocks the event bus.
+	blockHeadersChan, err := eis.client.Subscribe(
+		eis.ctx,
+		ServiceName,
+		types.QueryForEvent(types.EventNewBlockHeader).String(),
+		0,
+	)
+	if err != nil {
+		return err
+	}
+
+	go eis.run(blockHeadersChan, latestBlock, lastBlock)
+	return nil
+}
+
+// OnStop implements service.Service. Use Wait to block until indexing has stopped.
+func (eis *EVMIndexerService) OnStop() {
+	// Unsubscribe while the header reader still drains the subscription.
+	ctx, cancel := context.WithTimeout(context.Background(), unsubscribeTimeout)
+	defer cancel()
+	if err := eis.client.UnsubscribeAll(ctx, ServiceName); err != nil {
+		eis.Logger.Error("failed to unsubscribe from new block headers", "err", err)
+	}
+	eis.cancel()
+}
+
+// Wait blocks until the started service has stopped and no longer writes to the indexer.
+func (eis *EVMIndexerService) Wait() {
+	<-eis.done
+}
+
+func (eis *EVMIndexerService) run(headers <-chan ctypes.ResultEvent, latestBlock, lastBlock int64) {
+	defer close(eis.done)
+
+	// Holds only the newest height, so the header reader never waits on the indexer.
+	newHeights := make(chan int64, 1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { eis.forwardHeights(headers, newHeights) })
+
 	for {
+		select {
+		case h := <-newHeights:
+			latestBlock = max(latestBlock, h)
+		default:
+		}
 		if latestBlock <= lastBlock {
 			// nothing to index. wait for signal of new block
-
 			select {
-			case <-newBlockSignal:
+			case <-eis.ctx.Done():
+				return
+			case h := <-newHeights:
+				latestBlock = max(latestBlock, h)
 			case <-time.After(NewBlockWaitTimeout):
 			}
 			continue
@@ -130,7 +164,10 @@ func (eis *EVMIndexerService) OnStart() error {
 			blockResult *ctypes.ResultBlockResults
 		)
 		for i := lastBlock + 1; i <= latestBlock; i++ {
-			block, err = eis.client.Block(ctx, &i)
+			if eis.ctx.Err() != nil {
+				return
+			}
+			block, err = eis.client.Block(eis.ctx, &i)
 			if err != nil {
 				if eis.allowGap && strings.Contains(err.Error(), NotFoundErr) {
 					continue
@@ -138,7 +175,7 @@ func (eis *EVMIndexerService) OnStart() error {
 				eis.Logger.Error("failed to fetch block", "height", i, "err", err)
 				break
 			}
-			blockResult, err = eis.client.BlockResults(ctx, &i)
+			blockResult, err = eis.client.BlockResults(eis.ctx, &i)
 			if err != nil {
 				if eis.allowGap && strings.Contains(err.Error(), NotFoundErr) {
 					continue
@@ -152,7 +189,31 @@ func (eis *EVMIndexerService) OnStart() error {
 			lastBlock = blockResult.Height
 		}
 		if err != nil {
-			time.Sleep(ErrorBackoffDuration)
+			select {
+			case <-eis.ctx.Done():
+				return
+			case <-time.After(ErrorBackoffDuration):
+			}
+		}
+	}
+}
+
+func (eis *EVMIndexerService) forwardHeights(headers <-chan ctypes.ResultEvent, newHeights chan int64) {
+	for {
+		select {
+		case <-eis.ctx.Done():
+			return
+		case msg := <-headers:
+			header, ok := msg.Data.(types.EventDataNewBlockHeader)
+			if !ok {
+				continue
+			}
+			// The only sender, so after dropping a stale height the send cannot block.
+			select {
+			case <-newHeights:
+			default:
+			}
+			newHeights <- header.Header.Height
 		}
 	}
 }

@@ -457,9 +457,19 @@ func startInProcess(svrCtx *server.Context, clientCtx client.Context, opts Start
 		idxer = indexer.NewKVIndexer(idxDB, idxLogger, clientCtx)
 		indexerService := NewEVMIndexerService(idxer, clientCtx.Client.(rpcclient.Client), config.JSONRPC.AllowIndexerGap)
 		indexerService.SetLogger(servercmtlog.CometLoggerWrapper{Logger: idxLogger})
-		go func() {
-			if err := indexerService.Start(); err != nil {
-				logger.Error("failed to start evm indexer service", "error", err.Error())
+		if err := indexerService.Start(); err != nil {
+			_ = idxDB.Close()
+			return fmt.Errorf("failed to start evm indexer service: %w", err)
+		}
+		// Runs after g.Wait, so the JSON-RPC servers reading the indexer are already shut down,
+		// and before the CometBFT node stops, whose event bus the service unsubscribes from.
+		defer func() {
+			if err := indexerService.Stop(); err != nil {
+				logger.Error("failed to stop evm indexer service", "error", err.Error())
+			}
+			indexerService.Wait()
+			if err := idxDB.Close(); err != nil {
+				logger.Error("failed to close evm indexer DB", "error", err.Error())
 			}
 		}()
 	}
