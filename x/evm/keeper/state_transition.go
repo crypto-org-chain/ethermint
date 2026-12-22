@@ -205,20 +205,6 @@ func (k *Keeper) ApplyTransaction(ctx sdk.Context, msgEth *types.MsgEthereumTx) 
 		return nil, errorsmod.Wrap(err, "failed to apply ethereum core message")
 	}
 
-	logs := types.LogsToEthereum(res.Logs)
-
-	// Compute block bloom filter
-	if len(logs) > 0 {
-		bloom := ethtypes.Bloom{}
-		for _, log := range logs {
-			bloom.Add(log.Address.Bytes())
-			for _, topic := range log.Topics {
-				bloom.Add(topic[:])
-			}
-		}
-		k.SetTxBloom(tmpCtx, bloom.Big())
-	}
-
 	var contractAddr common.Address
 	if msg.To == nil {
 		contractAddr = crypto.CreateAddress(msg.From, msg.Nonce)
@@ -227,12 +213,17 @@ func (k *Keeper) ApplyTransaction(ctx sdk.Context, msgEth *types.MsgEthereumTx) 
 	receipt := &ethtypes.Receipt{
 		Type:            ethTx.Type(),
 		PostState:       nil, // TODO: intermediate state root
-		Logs:            logs,
+		Logs:            res.Logs,
 		TxHash:          cfg.TxConfig.TxHash,
 		ContractAddress: contractAddr,
 		GasUsed:         res.GasUsed,
 		BlockHash:       cfg.TxConfig.BlockHash,
 		BlockNumber:     cfg.BlockNumber,
+	}
+
+	if len(receipt.Logs) > 0 {
+		bloom := ethtypes.CreateBloom(receipt)
+		k.SetTxBloom(tmpCtx, bloom.Big())
 	}
 
 	if !res.Failed() {
@@ -250,7 +241,7 @@ func (k *Keeper) ApplyTransaction(ctx sdk.Context, msgEth *types.MsgEthereumTx) 
 			commit()
 			tmpCtxCommitted = true
 			// Since the post-processing can alter the log, we need to update the result
-			res.Logs = types.NewLogsFromEth(receipt.Logs)
+			res.Logs = receipt.Logs
 		}
 	}
 
@@ -654,7 +645,7 @@ func (k *Keeper) ApplyMessageWithConfig(
 		GasUsed:          gasUsed,
 		VmError:          vmError,
 		Ret:              ret,
-		Logs:             types.NewLogsFromEth(stateDB.Logs()),
+		Logs:             stateDB.Logs(),
 		Hash:             cfg.TxConfig.TxHash.Hex(),
 		BlockHash:        ctx.HeaderHash(),
 		ExecutionGasUsed: temporaryGasUsed,

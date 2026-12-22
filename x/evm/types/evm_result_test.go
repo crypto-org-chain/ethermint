@@ -3,14 +3,16 @@ package types
 import (
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
+	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 )
 
 func TestEVMResult_ToMsgResponse(t *testing.T) {
-	logs := []*Log{
+	logs := []*ethtypes.Log{
 		{
-			Address: "0x1234567890abcdef1234567890abcdef12345678",
-			Topics:  []string{"0xabcd"},
+			Address: common.HexToAddress("0x1234567890abcdef1234567890abcdef12345678"),
+			Topics:  []common.Hash{common.HexToHash("0xabcd")},
 			Data:    []byte("test data"),
 		},
 	}
@@ -29,7 +31,7 @@ func TestEVMResult_ToMsgResponse(t *testing.T) {
 	msgResponse := result.ToMsgResponse()
 
 	require.Equal(t, result.Hash, msgResponse.Hash)
-	require.Equal(t, result.Logs, msgResponse.Logs)
+	require.Equal(t, NewLogsFromEth(result.Logs), msgResponse.Logs)
 	require.Equal(t, result.Ret, msgResponse.Ret)
 	require.Equal(t, result.VmError, msgResponse.VmError)
 	require.Equal(t, result.GasUsed, msgResponse.GasUsed)
@@ -37,10 +39,10 @@ func TestEVMResult_ToMsgResponse(t *testing.T) {
 }
 
 func TestEVMResult_ToEthCallResponse(t *testing.T) {
-	logs := []*Log{
+	logs := []*ethtypes.Log{
 		{
-			Address: "0x1234567890abcdef1234567890abcdef12345678",
-			Topics:  []string{"0xabcd"},
+			Address: common.HexToAddress("0x1234567890abcdef1234567890abcdef12345678"),
+			Topics:  []common.Hash{common.HexToHash("0xabcd")},
 			Data:    []byte("test data"),
 		},
 	}
@@ -59,7 +61,7 @@ func TestEVMResult_ToEthCallResponse(t *testing.T) {
 	ethCallResponse := result.ToEthCallResponse()
 
 	require.Equal(t, result.Hash, ethCallResponse.Hash)
-	require.Equal(t, result.Logs, ethCallResponse.Logs)
+	require.Equal(t, NewLogsFromEth(result.Logs), ethCallResponse.Logs)
 	require.Equal(t, result.Ret, ethCallResponse.Ret)
 	require.Equal(t, result.VmError, ethCallResponse.VmError)
 	require.Equal(t, result.GasUsed, ethCallResponse.GasUsed)

@@ -1,5 +1,7 @@
 package types
 
+import ethtypes "github.com/ethereum/go-ethereum/core/types"
+
 // EVMResult is the internal result of an EVM execution.
 // It contains all the data from MsgEthereumTxResponse plus additional
 // query-only fields that should NOT be included in consensus.
@@ -13,8 +15,8 @@ type EVMResult struct {
 
 	// Hash is the ethereum transaction hash in hex format
 	Hash string
-	// Logs contains the transaction hash and the proto-compatible ethereum logs
-	Logs []*Log
+	// Logs are the ethereum logs emitted by the execution
+	Logs []*ethtypes.Log
 	// Ret is the returned data from evm function (result or data supplied with revert opcode)
 	Ret []byte
 	// VmError is the error returned by vm execution
@@ -43,7 +45,7 @@ type EVMResult struct {
 func (r *EVMResult) ToMsgResponse() *MsgEthereumTxResponse {
 	return &MsgEthereumTxResponse{
 		Hash:      r.Hash,
-		Logs:      r.Logs,
+		Logs:      NewLogsFromEth(r.Logs),
 		Ret:       r.Ret,
 		VmError:   r.VmError,
 		GasUsed:   r.GasUsed,
@@ -57,7 +59,7 @@ func (r *EVMResult) ToMsgResponse() *MsgEthereumTxResponse {
 func (r *EVMResult) ToEthCallResponse() *EthCallResponse {
 	return &EthCallResponse{
 		Hash:      r.Hash,
-		Logs:      r.Logs,
+		Logs:      NewLogsFromEth(r.Logs),
 		Ret:       r.Ret,
 		VmError:   r.VmError,
 		GasUsed:   r.GasUsed,
