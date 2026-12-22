@@ -12,15 +12,17 @@
 | Before | After |
 | --- | --- |
 | `EVMResult.Logs []*evmtypes.Log` | `EVMResult.Logs []*ethtypes.Log`; drop `.ToEthereum()` calls |
-| `GetHashFn(ctx, headerHashNum)` | `GetHashFn(ctx, headerHashNum, window)` |
-| `GetHeaderHash(ctx, height)` | `GetHeaderHash(ctx, height, window)` |
-| `GetHistoryContractHash(ctx, height)` | `GetHistoryContractHash(ctx, height, window)` |
+| `GetHashFn(ctx, headerHashNum)` | `GetHashFn(ctx, &params)` |
+| `GetHeaderHash(ctx, height)` | `GetHeaderHash(ctx, height, &params)` |
+| `GetHistoryContractHash(ctx, height)` | `GetHistoryContractHash(ctx, height, &params)` |
 | `DeductFees(bank, ctx, acc sdk.AccountI, fees)` | `DeductFees(bank, ctx, addr sdk.AccAddress, fees)` |
 | `CheckEthCanTransfer(ctx, tx, baseFee, rules, evmKeeper, evmParams)` | `CheckEthFeeCapAndValue(tx, baseFee, rules)` |
 
-- `window` is the `HistoryServeWindow` param; zero means the default.
+- `params` is the EVM `Params`, such as the block config's. All three read its
+  `HistoryServeWindow` (zero means the default); `GetHashFn` also reads
+  `HeaderHashNum`.
 - `types.AccountKeeper` now requires `HasAccount`. The SDK account keeper has
   it; custom keepers and mocks must add it.
-- `CheckEthFeeCapAndValue` no longer checks the sender's balance. Run it after
-  `VerifyEthAccount` in the same context, which checks the balance covers the
-  value plus the gas.
+- `CheckEthFeeCapAndValue` no longer checks the sender's balance. The ante
+  handler must also run `VerifyEthAccount`, which checks the balance covers the
+  value plus the gas, before it deducts fees.

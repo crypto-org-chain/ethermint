@@ -35,8 +35,7 @@ type Simulator struct {
 	state          *statedb.StateDB
 	base           *ethtypes.Header
 	chainConfig    *params.ChainConfig
-	headerHashNum  uint64
-	historyWindow  uint64
+	evmParams      *evmtypes.Params
 	budget         *rpctypes.GasBudget
 	traceTransfers bool
 	validate       bool
@@ -160,7 +159,7 @@ func (sim *Simulator) processBlock(
 	// Like geth, store the parent hash in the EIP-2935 contract after the overrides, using the hash BLOCKHASH returns.
 	if len(sim.state.GetCode(params.HistoryStorageAddress)) > 0 {
 		parentNum := parent.Number.Uint64()
-		sim.state.SetState(params.HistoryStorageAddress, historySlot(parentNum, sim.historyWindow), blockCtx.GetHash(parentNum))
+		sim.state.SetState(params.HistoryStorageAddress, historySlot(parentNum, sim.evmParams), blockCtx.GetHash(parentNum))
 	}
 	remainingBlockGas := blockCtx.GasLimit
 
@@ -687,7 +686,7 @@ func (sim *Simulator) makeHeaders(blocks []rpctypes.SimBlock) ([]*ethtypes.Heade
 // num64 >= upper (upper = ctx.BlockHeight() = base block), so we call GetHeaderHash
 // directly, which reads the base block's hash stored by its EndBlock.
 func (sim *Simulator) getHashFn(ctx sdk.Context, prevHeaders []*ethtypes.Header) vm.GetHashFunc {
-	keeperGetHash := sim.keeper.GetHashFn(ctx, sim.headerHashNum, sim.historyWindow)
+	keeperGetHash := sim.keeper.GetHashFn(ctx, sim.evmParams)
 	baseNum := sim.base.Number.Uint64()
 	return func(num64 uint64) common.Hash {
 		// Check simulated headers
@@ -699,7 +698,7 @@ func (sim *Simulator) getHashFn(ctx sdk.Context, prevHeaders []*ethtypes.Header)
 		// For the base block, keeperGetHash's range check (num64 >= upper) would
 		// return zero, so read from the store directly.
 		if num64 == baseNum {
-			if hash := sim.keeper.GetHeaderHash(ctx, num64, sim.historyWindow); hash != (common.Hash{}) {
+			if hash := sim.keeper.GetHeaderHash(ctx, num64, sim.evmParams); hash != (common.Hash{}) {
 				return hash
 			}
 		}

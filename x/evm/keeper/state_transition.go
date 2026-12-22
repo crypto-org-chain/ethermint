@@ -56,7 +56,7 @@ func (k *Keeper) NewEVM(
 	blockCtx := vm.BlockContext{
 		CanTransfer:      core.CanTransfer,
 		Transfer:         statedb.Transfer,
-		GetHash:          k.GetHashFn(ctx, cfg.Params.HeaderHashNum, cfg.Params.HistoryServeWindow),
+		GetHash:          k.GetHashFn(ctx, &cfg.Params),
 		Coinbase:         cfg.CoinBase,
 		GasLimit:         ethermint.BlockGasLimit(ctx),
 		BlockNumber:      cfg.BlockNumber,
@@ -97,8 +97,8 @@ func (k *Keeper) NewEVM(
 //  2. The requested height is below current block height, follow EIP-2935.
 //  3. The requested height is above current block height, return empty
 //
-// window is the HistoryServeWindow param; zero means the default.
-func (k Keeper) GetHashFn(ctx sdk.Context, headerHashNum, window uint64) vm.GetHashFunc {
+// p must be non-nil and must not change while the returned function is in use.
+func (k Keeper) GetHashFn(ctx sdk.Context, p *types.Params) vm.GetHashFunc {
 	return func(num64 uint64) common.Hash {
 		h, err := ethermint.SafeInt64(num64)
 		if err != nil {
@@ -116,15 +116,15 @@ func (k Keeper) GetHashFn(ctx sdk.Context, headerHashNum, window uint64) vm.GetH
 		}
 		// Align check with https://github.com/ethereum/go-ethereum/blob/release/1.11/core/vm/instructions.go#L433
 		var lower uint64
-		if upper <= headerHashNum {
+		if upper <= p.HeaderHashNum {
 			lower = 0
 		} else {
-			lower = upper - headerHashNum
+			lower = upper - p.HeaderHashNum
 		}
 
 		if upper > num64 {
 			// The requested height is historical, query EIP-2935 contract storage
-			headerHash := k.GetHeaderHash(ctx, num64, window)
+			headerHash := k.GetHeaderHash(ctx, num64, p)
 			if headerHash.Cmp(common.Hash{}) != 0 {
 				return headerHash
 			} else if num64 >= lower {

@@ -396,11 +396,11 @@ func (suite *KeeperTestSuite) TestHeaderHashLookup() {
 			suite.Ctx = suite.Ctx.WithBlockHeight(int64(height)).WithHeaderHash(hash.Bytes())
 			tc.malleate()
 
-			window := suite.App.EvmKeeper.GetParams(suite.Ctx).HistoryServeWindow
-			got, found := suite.App.EvmKeeper.GetHistoryContractHash(suite.Ctx, height, window)
+			params := suite.App.EvmKeeper.GetParams(suite.Ctx)
+			got, found := suite.App.EvmKeeper.GetHistoryContractHash(suite.Ctx, height, &params)
 			suite.Require().Equal(tc.expContractHash, got)
 			suite.Require().Equal(tc.expContractHash != common.Hash{}, found)
-			suite.Require().Equal(tc.expHeaderHash, suite.App.EvmKeeper.GetHeaderHash(suite.Ctx, height, window))
+			suite.Require().Equal(tc.expHeaderHash, suite.App.EvmKeeper.GetHeaderHash(suite.Ctx, height, &params))
 		})
 	}
 }

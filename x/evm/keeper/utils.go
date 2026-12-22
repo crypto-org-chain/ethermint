@@ -121,7 +121,7 @@ func (k *Keeper) DeductTxCostsFromUserBalance(
 	fees sdk.Coins,
 	from common.Address,
 ) error {
-	// Gas-neutral only because the eth ante zeroes the KV gas config; HasAccount reads fewer bytes than GetAccount.
+	// The eth ante zeroes the KV gas config, so HasAccount and GetAccount cost the same here.
 	if !k.accountKeeper.HasAccount(ctx, from.Bytes()) {
 		return errorsmod.Wrapf(errortypes.ErrUnknownAddress, "account not found for sender %s", from)
 	}
@@ -229,7 +229,7 @@ func CheckSenderBalance(
 	return nil
 }
 
-// DeductFees deducts fees from the given address. The caller checks the account exists.
+// DeductFees deducts fees from the given address.
 func DeductFees(bankKeeper types.BankKeeper, ctx sdk.Context, addr sdk.AccAddress, fees sdk.Coins) error {
 	if !fees.IsValid() {
 		return errorsmod.Wrapf(errortypes.ErrInsufficientFee, "invalid fee amount: %s", fees)

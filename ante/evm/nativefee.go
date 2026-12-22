@@ -101,7 +101,7 @@ func (dfd DeductFeeDecorator) checkDeductFee(ctx sdk.Context, sdkTx sdk.Tx, fee 
 		deductFeesFrom = feeGranterAddr
 	}
 
-	// GetAccount keeps the KV gas charged here unchanged; this ctx has a real gas meter.
+	// GetAccount, not HasAccount: this ctx meters KV gas and HasAccount charges less, which would change gas used.
 	if dfd.accountKeeper.GetAccount(ctx, deductFeesFrom) == nil {
 		return sdkerrors.ErrUnknownAddress.Wrapf("fee payer address: %s does not exist", deductFeesFrom)
 	}

@@ -206,7 +206,8 @@ func CheckEthGasConsume(
 }
 
 // CheckEthFeeCapAndValue checks each message's fee cap against the base fee and rejects a negative value.
-// It doesn't check the sender's balance: VerifyEthAccount already checks it covers the value plus the gas.
+// It reads no state, so the handler must also run VerifyEthAccount, which checks the balance covers
+// value plus gas, before deducting fees.
 func CheckEthFeeCapAndValue(tx sdk.Tx, baseFee *big.Int, rules params.Rules) error {
 	for _, msg := range tx.GetMsgs() {
 		msgEthTx, ok := msg.(*evmtypes.MsgEthereumTx)

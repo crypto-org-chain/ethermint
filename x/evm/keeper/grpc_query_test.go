@@ -2014,19 +2014,47 @@ func (suite *GRPCServerTestSuiteSuite) TestSimulator_ContractCreation() {
 }
 
 func (suite *GRPCServerTestSuiteSuite) TestBlockHashFromCustomHistoryWindow() {
-	const height = 25 // past the custom window, so a call that used the default window reads another slot
+	const (
+		window = 10
+		height = 25 // past the custom window, so a call that used the default window reads another slot
+	)
 	hash := common.BytesToHash([]byte("block 25"))
 	contract := tests.GenerateAddress()
 	// BLOCKHASH(25), returned as 32 bytes.
 	code := hexutil.Bytes{0x60, height, 0x40, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3}
 
+	simulate := func(block rpctypes.SimBlock) [][]byte {
+		resp, err := suite.simulateRequest(rpctypes.SimOpts{BlockStateCalls: []rpctypes.SimBlock{block}}, suite.ctxBaseHeader(25_000_000), 25_000_000)
+		suite.Require().NoError(err)
+		suite.Require().Empty(resp.ErrorMessage)
+
+		var blocks []struct {
+			Calls []struct {
+				ReturnData hexutil.Bytes `json:"returnData"`
+			} `json:"calls"`
+		}
+		suite.Require().NoError(json.Unmarshal(resp.Result, &blocks))
+		suite.Require().Len(blocks, 1)
+		suite.Require().Len(blocks[0].Calls, len(block.Calls))
+		rets := make([][]byte, len(blocks[0].Calls))
+		for i, c := range blocks[0].Calls {
+			rets[i] = c.ReturnData
+		}
+		return rets
+	}
+	callTo := func(to common.Address) json.RawMessage {
+		callJSON, err := json.Marshal(map[string]any{"from": suite.Address.Hex(), "to": to.Hex(), "gas": hexutil.EncodeUint64(100_000)})
+		suite.Require().NoError(err)
+		return callJSON
+	}
+
 	testCases := []struct {
 		name string
-		call func() []byte
+		call func() (got, want []byte)
 	}{
 		{
 			"eth_call",
-			func() []byte {
+			func() ([]byte, []byte) {
 				args, err := json.Marshal(types.TransactionArgs{From: &suite.Address, To: &contract})
 				suite.Require().NoError(err)
 				res, err := suite.App.EvmKeeper.EthCall(suite.Ctx, &types.EthCallRequest{
@@ -2037,33 +2065,31 @@ func (suite *GRPCServerTestSuiteSuite) TestBlockHashFromCustomHistoryWindow() {
 				})
 				suite.Require().NoError(err)
 				suite.Require().Empty(res.VmError)
-				return res.Ret
+				return res.Ret, hash.Bytes()
 			},
 		},
 		{
 			"simulate",
-			func() []byte {
-				callJSON, err := json.Marshal(map[string]any{"from": suite.Address.Hex(), "to": contract.Hex(), "gas": hexutil.EncodeUint64(100_000)})
-				suite.Require().NoError(err)
-				opts := rpctypes.SimOpts{
-					BlockStateCalls: []rpctypes.SimBlock{{
-						StateOverrides: &rpctypes.SimStateOverride{contract: rpctypes.SimOverrideAccount{Code: &code}},
-						Calls:          []json.RawMessage{callJSON},
-					}},
-				}
-				resp, err := suite.simulateRequest(opts, suite.ctxBaseHeader(25_000_000), 25_000_000)
-				suite.Require().NoError(err)
-				suite.Require().Empty(resp.ErrorMessage)
-
-				var blocks []struct {
-					Calls []struct {
-						ReturnData hexutil.Bytes `json:"returnData"`
-					} `json:"calls"`
-				}
-				suite.Require().NoError(json.Unmarshal(resp.Result, &blocks))
-				suite.Require().Len(blocks, 1)
-				suite.Require().Len(blocks[0].Calls, 1)
-				return blocks[0].Calls[0].ReturnData
+			func() ([]byte, []byte) {
+				rets := simulate(rpctypes.SimBlock{
+					StateOverrides: &rpctypes.SimStateOverride{contract: rpctypes.SimOverrideAccount{Code: &code}},
+					Calls:          []json.RawMessage{callTo(contract)},
+				})
+				return rets[0], hash.Bytes()
+			},
+		},
+		{
+			"simulate stores the parent hash in the slot of the custom window",
+			func() ([]byte, []byte) {
+				parentHash := common.BytesToHash([]byte("block 26"))
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx.WithHeaderHash(parentHash.Bytes()))
+				// The history contract returns the slot of the simulated block's parent.
+				slotCode := hexutil.Bytes{0x60, (height + 1) % window, 0x54, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3}
+				rets := simulate(rpctypes.SimBlock{
+					StateOverrides: &rpctypes.SimStateOverride{ethparams.HistoryStorageAddress: rpctypes.SimOverrideAccount{Code: &slotCode}},
+					Calls:          []json.RawMessage{callTo(ethparams.HistoryStorageAddress)},
+				})
+				return rets[0], parentHash.Bytes()
 			},
 		},
 	}
@@ -2072,16 +2098,17 @@ func (suite *GRPCServerTestSuiteSuite) TestBlockHashFromCustomHistoryWindow() {
 		suite.Run(tc.name, func() {
 			suite.SetupTest()
 			params := suite.App.EvmKeeper.GetParams(suite.Ctx)
-			params.HistoryServeWindow = 10
+			params.HistoryServeWindow = window
 			suite.Require().NoError(suite.App.EvmKeeper.SetParams(suite.Ctx, params))
 			suite.App.EvmKeeper.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(hash.Bytes()))
 			suite.Ctx = suite.Ctx.WithBlockHeight(height + 1)
 			suite.App.EvmKeeper.ProcessParentBlockHash(suite.Ctx)
 			suite.App.EvmKeeper.DeleteHeaderHash(suite.Ctx, height) // as the prune does, so only the contract holds it
-			_, inContract := suite.App.EvmKeeper.GetHistoryContractHash(suite.Ctx, height, params.HistoryServeWindow)
+			_, inContract := suite.App.EvmKeeper.GetHistoryContractHash(suite.Ctx, height, &params)
 			suite.Require().True(inContract)
 
-			suite.Require().Equal(hash.Bytes(), tc.call())
+			got, want := tc.call()
+			suite.Require().Equal(want, got)
 		})
 	}
 }

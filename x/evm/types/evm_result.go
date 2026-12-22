@@ -15,7 +15,7 @@ type EVMResult struct {
 
 	// Hash is the ethereum transaction hash in hex format
 	Hash string
-	// Logs stay in ethereum form; ToMsgResponse converts them to proto logs once
+	// Logs are converted to proto logs at the response boundary
 	Logs []*ethtypes.Log
 	// Ret is the returned data from evm function (result or data supplied with revert opcode)
 	Ret []byte

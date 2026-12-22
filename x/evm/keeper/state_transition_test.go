@@ -160,7 +160,8 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 				k := suite.App.EvmKeeper
 				k.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash()))
 				k.ProcessParentBlockHash(suite.Ctx.WithBlockHeight(height + 1))
-				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height), evmtypes.DefaultHistoryServeWindow)
+				params := k.GetParams(suite.Ctx)
+				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height), &params)
 				suite.Require().True(moved)
 			},
 			common.BytesToHash(hash),
@@ -175,7 +176,7 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 				suite.Require().NoError(k.SetParams(suite.Ctx, params))
 				k.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash()))
 				k.ProcessParentBlockHash(suite.Ctx.WithBlockHeight(height + 1))
-				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height), 10)
+				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height), &params)
 				suite.Require().True(moved)
 			},
 			common.BytesToHash(hash),
@@ -215,7 +216,7 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 			tc.malleate(int64(tc.height))
 			suite.Ctx = suite.Ctx.WithBlockHeight(header.Height)
 			params := suite.App.EvmKeeper.GetParams(suite.Ctx)
-			hash := suite.App.EvmKeeper.GetHashFn(suite.Ctx, params.HeaderHashNum, params.HistoryServeWindow)(tc.height)
+			hash := suite.App.EvmKeeper.GetHashFn(suite.Ctx, &params)(tc.height)
 			suite.Require().Equal(tc.expHash, hash)
 		})
 	}

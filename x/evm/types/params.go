@@ -91,15 +91,10 @@ func (p Params) Validate() error {
 
 // EffectiveHistoryServeWindow returns the EIP-2935 ring size, using the default when HistoryServeWindow is unset.
 func (p Params) EffectiveHistoryServeWindow() uint64 {
-	return EffectiveHistoryServeWindow(p.HistoryServeWindow)
-}
-
-// EffectiveHistoryServeWindow returns the EIP-2935 ring size for a HistoryServeWindow param, the default for zero.
-func EffectiveHistoryServeWindow(window uint64) uint64 {
-	if window == 0 {
+	if p.HistoryServeWindow == 0 {
 		return DefaultHistoryServeWindow
 	}
-	return window
+	return p.HistoryServeWindow
 }
 
 // EIPs returns the ExtraEIPS as a int slice
