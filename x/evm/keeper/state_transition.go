@@ -87,6 +87,7 @@ func (k *Keeper) NewEVM(
 		}
 	}
 	evm := vm.NewEVM(blockCtx, stateDB, cfg.ChainConfig, vmConfig)
+	evm.SetJumpDestCache(k.jumpDests)
 	evm.SetTxContext(core.NewEVMTxContext(msg))
 	evm.SetPrecompiles(contracts)
 	return evm

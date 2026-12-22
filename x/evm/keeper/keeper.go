@@ -92,6 +92,9 @@ type Keeper struct {
 
 	// queryMaxGasLimit max amount of gas allowed during a single tx execution, 0 means no limit
 	queryMaxGasLimit uint64
+
+	// jumpDests is shared across EVMs; safe because code is stored under its keccak hash and analysis charges no gas.
+	jumpDests vm.JumpDestCache
 }
 
 // NewKeeper generates new evm module keeper
@@ -131,6 +134,7 @@ func NewKeeper(
 		legacyParams:      legacyParams,
 		customContractFns: customContractFns,
 		queryMaxGasLimit:  queryMaxGasLimit,
+		jumpDests:         core.NewJumpDestCache(),
 	}
 }
 

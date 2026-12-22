@@ -56,6 +56,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### Improvements
 
+* (evm) [#1190](https://github.com/crypto-org-chain/ethermint/pull/1190) perf(evm): share jumpdest analysis across EVMs.
 * (deps) [#1181](https://github.com/crypto-org-chain/ethermint/pull/1181) chore(deps): bump Go to 1.26.12 and golang.org/x/net to v0.64.0.
 * (evm) [#1179](https://github.com/crypto-org-chain/ethermint/pull/1179) feat(evm): let apps refuse preinstall target addresses.
 * (deps) [#1144](https://github.com/crypto-org-chain/ethermint/pull/1144) chore(deps): bump Go to 1.26.10.

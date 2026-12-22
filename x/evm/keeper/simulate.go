@@ -176,6 +176,7 @@ func (sim *Simulator) processBlock(
 	}
 
 	evm := vm.NewEVM(blockCtx, tracingStateDB, sim.chainConfig, vmConfig)
+	evm.SetJumpDestCache(sim.keeper.jumpDests)
 	defer evm.Release()
 	stopCancel := context.AfterFunc(ctx.Context(), evm.Cancel)
 	defer stopCancel()
