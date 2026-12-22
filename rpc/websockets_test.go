@@ -939,6 +939,22 @@ func TestTCPGetResponse(t *testing.T) {
 		}
 	})
 
+	t.Run("reply sent at the server's own timeout still arrives", func(t *testing.T) {
+		const httpTimeout = 100 * time.Millisecond
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(2 * httpTimeout)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
+		}))
+		t.Cleanup(backend.Close)
+		s := &websocketsServer{
+			rpcAddr: strings.TrimPrefix(backend.URL, "http://"),
+			proxy:   newProxyClient(httpTimeout),
+		}
+
+		_, err := s.tcpGetResponse([]byte(req))
+		require.NoError(t, err)
+	})
+
 	t.Run("connections are reused across concurrent requests", func(t *testing.T) {
 		var newConns atomic.Int64
 		backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -970,4 +986,79 @@ func TestTCPGetResponse(t *testing.T) {
 		wg.Wait()
 		require.LessOrEqual(t, newConns.Load(), int64(wsProxyMaxIdleConns))
 	})
+}
+
+type failWritesConn struct {
+	net.Conn
+	fail *atomic.Bool
+}
+
+func (c failWritesConn) Write(b []byte) (int, error) {
+	if c.fail.Load() {
+		return 0, errors.New("injected write failure")
+	}
+	return c.Conn.Write(b)
+}
+
+type failWritesListener struct {
+	net.Listener
+	fail *atomic.Bool
+}
+
+func (l failWritesListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return failWritesConn{Conn: c, fail: l.fail}, nil
+}
+
+func TestServeHTTP_WriteFailureDropsPeer(t *testing.T) {
+	testCases := []struct {
+		name         string
+		pingInterval time.Duration
+		send         func(conn *websocket.Conn) error
+	}{
+		{
+			name: "reply write fails",
+			send: func(conn *websocket.Conn) error {
+				return conn.WriteMessage(websocket.TextMessage, []byte("not json"))
+			},
+		},
+		{
+			// Unsolicited pongs keep extending the read deadline, so only the failed ping can drop the peer.
+			name:         "ping write fails",
+			pingInterval: 100 * time.Millisecond,
+			send: func(conn *websocket.Conn) error {
+				return conn.WriteControl(websocket.PongMessage, nil, time.Now().Add(time.Second))
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestPubSubServer(stream.NewRPCStreams(nil, log.NewNopLogger(), nil, nil))
+			s.pingInterval = tc.pingInterval
+			var serving atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				serving.Add(1)
+				defer serving.Add(-1)
+				s.ServeHTTP(w, r)
+			}))
+			var failWrites atomic.Bool
+			srv.Listener = failWritesListener{Listener: srv.Listener, fail: &failWrites}
+			srv.Start()
+			t.Cleanup(srv.Close)
+
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+			require.EqualValues(t, 1, serving.Load())
+
+			failWrites.Store(true)
+			require.Eventually(t, func() bool {
+				_ = tc.send(conn)
+				return serving.Load() == 0
+			}, 10*time.Second, 20*time.Millisecond, "the peer was kept after a failed write")
+		})
+	}
 }

@@ -351,7 +351,7 @@ func (w *wsConn) deadline(timeout time.Duration) time.Time {
 	return time.Now().Add(timeout)
 }
 
-// Close needs no lock: gorilla allows Close concurrently with writes, and it unblocks a stuck writer.
+// Close takes no lock: WriteJSON calls it while holding the lock, and gorilla allows Close concurrently with writes.
 func (w *wsConn) Close() error {
 	return w.conn.Close()
 }
@@ -884,12 +884,6 @@ func (api *pubSubAPI) subscribeNewHeads(wsConn *wsConn, subID rpc.ID) (context.C
 
 			if err := wsConn.WriteJSON(res); err != nil {
 				api.logger.Error("error writing header, will drop peer", "error", err.Error())
-
-				try(func() {
-					if err != websocket.ErrCloseSent {
-						_ = wsConn.Close()
-					}
-				}, api.logger, "closing websocket peer sub")
 				return err
 			}
 		}
@@ -897,23 +891,6 @@ func (api *pubSubAPI) subscribeNewHeads(wsConn *wsConn, subID rpc.ID) (context.C
 	})
 
 	return cancel, nil
-}
-
-func try(fn func(), l log.Logger, desc string) {
-	defer func() {
-		if x := recover(); x != nil {
-			if err, ok := x.(error); ok {
-				// debug.PrintStack()
-				l.Debug("panic during "+desc, "error", err.Error())
-				return
-			}
-
-			l.Debug(fmt.Sprintf("panic during %s: %+v", desc, x))
-			return
-		}
-	}()
-
-	fn()
 }
 
 func (api *pubSubAPI) subscribeLogs(wsConn *wsConn, subID rpc.ID, extra interface{}) (context.CancelFunc, error) {
@@ -1035,12 +1012,6 @@ func (api *pubSubAPI) subscribeLogs(wsConn *wsConn, subID rpc.ID, extra interfac
 			err := wsConn.WriteJSON(res)
 			if err != nil {
 				api.logger.Error("error writing header, will drop peer", "error", err.Error())
-				try(func() {
-					if err != websocket.ErrCloseSent {
-						_ = wsConn.Close()
-					}
-				}, api.logger, "closing websocket peer sub")
-
 				return err
 			}
 		}
@@ -1068,12 +1039,6 @@ func (api *pubSubAPI) subscribePendingTransactions(wsConn *wsConn, subID rpc.ID)
 			err := wsConn.WriteJSON(res)
 			if err != nil {
 				api.logger.Debug("error writing header, will drop peer", "error", err.Error())
-
-				try(func() {
-					if err != websocket.ErrCloseSent {
-						_ = wsConn.Close()
-					}
-				}, api.logger, "closing websocket peer sub")
 				return err
 			}
 		}

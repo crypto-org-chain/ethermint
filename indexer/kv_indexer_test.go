@@ -229,6 +229,8 @@ func TestKVIndexerClose(t *testing.T) {
 				inGet:   make(chan struct{}, 1),
 				release: make(chan struct{}),
 			}
+			// GetByBlockAndIndex goes on to look up this hash while Close is pending.
+			require.NoError(t, db.MemDB.Set(indexer.TxIndexKey(1, 0), common.Hash{1}.Bytes()))
 			idxer := indexer.NewKVIndexer(db, tmlog.NewNopLogger(), client.Context{})
 
 			readDone := make(chan error, 1)
@@ -241,7 +243,9 @@ func TestKVIndexerClose(t *testing.T) {
 				"Close returned while a read was in flight")
 
 			close(db.release)
-			require.Error(t, <-readDone, "the empty DB has no such tx")
+			require.Eventually(t, func() bool { return len(readDone) > 0 }, 5*time.Second, 10*time.Millisecond,
+				"the read deadlocked behind the pending Close")
+			require.Error(t, <-readDone, "the DB holds no tx result")
 			require.NoError(t, <-closeDone)
 			require.False(t, db.closedDuringGet.Load(), "the DB was closed under an in-flight read")
 
