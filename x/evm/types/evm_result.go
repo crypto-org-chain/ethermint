@@ -31,6 +31,8 @@ type EVMResult struct {
 	// before the minGasMultiplier adjustment. This is used for gas estimation
 	// in eth_estimateGas queries only.
 	ExecutionGasUsed uint64
+	// ExecutionPeakGasUsed is the gas used before refunds, raised to the EIP-7623 floor, like geth's MaxUsedGas.
+	ExecutionPeakGasUsed uint64
 }
 
 // ToMsgResponse converts EVMResult to MsgEthereumTxResponse for consensus.

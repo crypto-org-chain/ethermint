@@ -717,6 +717,41 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 			51880,
 			false,
 		},
+		{
+			"erc20 transfer of the whole balance, with a storage-clear gas refund",
+			func() {
+				contractAddr := suite.deployTestContract(suite.Address)
+				suite.Commit(suite.T())
+				transferData, err := types.ERC20Contract.ABI.Pack("transfer", common.HexToAddress("0x378c50D9264C63F3F92B806d4ee56E9D86FfB3Ec"), sdkmath.NewIntWithDecimal(1000, 18).BigInt())
+				suite.Require().NoError(err)
+				args = types.TransactionArgs{To: &contractAddr, From: &suite.Address, Data: (*hexutil.Bytes)(&transferData)}
+			},
+			true,
+			51940,
+			false,
+		},
+		{
+			"plain transfer with an access list costs more than TxGas",
+			func() {
+				args = types.TransactionArgs{
+					To:         &common.Address{},
+					AccessList: &ethtypes.AccessList{{Address: common.Address{0x01}, StorageKeys: []common.Hash{}}},
+				}
+			},
+			true,
+			ethparams.TxGas + ethparams.TxAccessListAddressGas,
+			false,
+		},
+		{
+			"plain transfer with a query gas cap below TxGas",
+			func() {
+				suite.App.EvmKeeper.SetQueryMaxGasLimitForTest(ethparams.TxGas - 1)
+				args = types.TransactionArgs{To: &common.Address{}}
+			},
+			false,
+			0,
+			false,
+		},
 		// repeated tests with enableFeemarket
 		{
 			"default args w/ enableFeemarket",

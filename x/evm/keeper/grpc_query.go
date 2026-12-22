@@ -404,6 +404,16 @@ func (k Keeper) EstimateGas(c context.Context, req *types.EthCallRequest) (*type
 		return rsp.Failed(), rsp, nil
 	}
 
+	// A plain transfer to an account without code usually costs exactly TxGas. Run it rather
+	// than assume it, since access lists, authorizations or state overrides can raise the cost.
+	if hi >= ethparams.TxGas && len(msg.Data) == 0 && msg.To != nil {
+		if acct := k.GetAccount(ctx, *msg.To); acct == nil || types.IsEmptyCodeHash(acct.CodeHash) {
+			if failed, _, err := executable(ethparams.TxGas); err == nil && !failed {
+				return &types.EstimateGasResponse{Gas: ethparams.TxGas}, nil
+			}
+		}
+	}
+
 	// We first execute the transaction at the highest allowable gas limit, since if this fails we
 	// can return error immediately.
 	failed, result, err := executable(hi)
@@ -432,6 +442,21 @@ func (k Keeper) EstimateGas(c context.Context, req *types.EthCallRequest) (*type
 	// Use ExecutionGasUsed (actual gas before minGasMultiplier adjustment) for accurate estimation.
 	if result.ExecutionGasUsed > 0 {
 		lo = result.ExecutionGasUsed - 1
+	}
+
+	// Most txs succeed just above their unconstrained usage, so probe there first, as geth does.
+	// Either outcome keeps lo failing and hi passing, so the search result is unchanged.
+	optimistic := (result.ExecutionPeakGasUsed + ethparams.CallStipend) * 64 / 63
+	if optimistic > lo && optimistic < hi {
+		failed, _, err := executable(optimistic)
+		if err != nil {
+			return nil, err
+		}
+		if failed {
+			lo = optimistic
+		} else {
+			hi = optimistic
+		}
 	}
 
 	// Execute the binary search and hone in on an executable gas limit
