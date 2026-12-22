@@ -713,25 +713,72 @@ func (suite *StateTransitionTestSuite) TestContractDeployment() {
 }
 
 func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
-	contract := suite.DeployTestContract(suite.T(), suite.Address, big.NewInt(1000), false)
-	codeHash := suite.StateDB().GetCodeHash(contract)
-	cache := suite.App.EvmKeeper.JumpDestCacheForTest()
-	_, cached := cache.Load(codeHash)
-	suite.Require().False(cached, "deployment runs initcode, not the runtime code")
+	const gasCap = 25_000_000
+	testCases := []struct {
+		name string
+		call func(contract common.Address, data []byte) any
+	}{
+		{
+			name: "eth_call",
+			call: func(contract common.Address, data []byte) any {
+				args, err := json.Marshal(&types.TransactionArgs{To: &contract, Data: (*hexutil.Bytes)(&data)})
+				suite.Require().NoError(err)
+				res, err := suite.EvmQueryClient.EthCall(suite.Ctx, &types.EthCallRequest{
+					Args:            args,
+					GasCap:          gasCap,
+					ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
+				})
+				suite.Require().NoError(err)
+				suite.Require().Empty(res.VmError)
+				return []any{res.Ret, res.GasUsed}
+			},
+		},
+		{
+			name: "eth_simulateV1",
+			call: func(contract common.Address, data []byte) any {
+				callJSON, err := json.Marshal(&types.TransactionArgs{To: &contract, Data: (*hexutil.Bytes)(&data)})
+				suite.Require().NoError(err)
+				bz, err := json.Marshal(&rpctypes.SimulateV1Args{
+					Opts: rpctypes.SimOpts{BlockStateCalls: []rpctypes.SimBlock{{Calls: []json.RawMessage{callJSON}}}},
+					BaseHeader: &ethtypes.Header{
+						Number:     big.NewInt(suite.Ctx.BlockHeight()),
+						Time:       uint64(suite.Ctx.BlockTime().Unix()),
+						Difficulty: big.NewInt(0),
+						GasLimit:   gasCap,
+					},
+				})
+				suite.Require().NoError(err)
+				res, err := suite.App.EvmKeeper.SimulateV1(suite.Ctx, &types.SimulateV1Request{
+					Args:            bz,
+					GasCap:          gasCap,
+					ChainId:         suite.App.EvmKeeper.ChainID().Int64(),
+					ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
+				})
+				suite.Require().NoError(err)
+				return res.Result
+			},
+		},
+	}
 
-	data, err := types.ERC20Contract.ABI.Pack("balanceOf", suite.Address)
-	suite.Require().NoError(err)
-	args, err := json.Marshal(&types.TransactionArgs{To: &contract, Data: (*hexutil.Bytes)(&data)})
-	suite.Require().NoError(err)
-	_, err = suite.EvmQueryClient.EthCall(suite.Ctx, &types.EthCallRequest{
-		Args:            args,
-		GasCap:          25_000_000,
-		ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
-	})
-	suite.Require().NoError(err)
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			contract := suite.DeployTestContract(suite.T(), suite.Address, big.NewInt(1000), false)
+			codeHash := suite.StateDB().GetCodeHash(contract)
+			cache := suite.App.EvmKeeper.JumpDestCacheForTest()
+			_, cached := cache.Load(codeHash)
+			suite.Require().False(cached, "deployment runs initcode, not the runtime code")
 
-	_, cached = cache.Load(codeHash)
-	suite.Require().True(cached, "a call must leave its jumpdest analysis for later EVMs")
+			data, err := types.ERC20Contract.ABI.Pack("balanceOf", suite.Address)
+			suite.Require().NoError(err)
+			cold := tc.call(contract, data)
+			_, cached = cache.Load(codeHash)
+			suite.Require().True(cached, "a call must leave its jumpdest analysis for later EVMs")
+
+			warm := tc.call(contract, data)
+			suite.Require().Equal(cold, warm, "a cached analysis must not change the result or gas")
+		})
+	}
 }
 
 func (suite *StateTransitionTestSuite) TestApplyMessage() {
