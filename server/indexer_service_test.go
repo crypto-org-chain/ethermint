@@ -148,7 +148,7 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 			s.Require().NoError(svc.Start())
 
 			for h := int64(2); h <= lastHeight; h++ {
-				client.headers <- newHeader(h)
+				s.send(client, newHeader(h))
 			}
 			s.Require().Eventually(func() bool { return tc.stopWhen(client, idx) }, 5*time.Second, 10*time.Millisecond)
 
@@ -175,6 +175,30 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 	}
 }
 
+func (s *IndexerServiceTestSuite) TestHeadersDrainWhileIndexing() {
+	const lastHeight = 50
+	client := &fakeIndexerClient{headers: make(chan ctypes.ResultEvent), release: make(chan struct{}), latestHeight: 2, holdAt: 2}
+	idx := &recordingIndexer{}
+	svc := NewEVMIndexerService(idx, client, false)
+	s.Require().NoError(svc.Start())
+	s.T().Cleanup(func() { _ = svc.Stop() })
+	releaseBlock := sync.OnceFunc(func() { close(client.release) })
+	// Cleanups run last-in first-out, so a failed run releases the held fetch before Stop waits on it.
+	s.T().Cleanup(releaseBlock)
+	s.Require().Eventually(func() bool { return client.lastFetched.Load() == 2 }, 5*time.Second, 10*time.Millisecond)
+
+	for h := int64(2); h <= lastHeight; h++ {
+		s.send(client, newHeader(h))
+		if h == lastHeight/2 {
+			s.send(client, ctypes.ResultEvent{Data: tmtypes.EventDataTx{}})
+		}
+	}
+
+	releaseBlock()
+	s.Require().Eventually(func() bool { return slices.Equal(idx.indexed(), heightRange(2, lastHeight)) },
+		5*time.Second, 10*time.Millisecond, "the indexer did not catch up to the latest announced height")
+}
+
 func (s *IndexerServiceTestSuite) TestStartError() {
 	boom := errors.New("boom")
 	testCases := []struct {
@@ -194,6 +218,14 @@ func (s *IndexerServiceTestSuite) TestStartError() {
 			// OnStop waits for the indexing loop, which never started.
 			s.Require().ErrorIs(svc.Stop(), service.ErrNotStarted)
 		})
+	}
+}
+
+func (s *IndexerServiceTestSuite) send(c *fakeIndexerClient, ev ctypes.ResultEvent) {
+	select {
+	case c.headers <- ev:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the header reader waited on the indexer")
 	}
 }
 

@@ -144,7 +144,7 @@ func NewWebsocketsServer(
 		logger:            logger,
 		readHeaderTimeout: cfg.JSONRPC.HTTPTimeout,
 		maxOpenConns:      cfg.JSONRPC.MaxOpenConnections,
-		proxy:             newProxyClient(cfg.JSONRPC.HTTPTimeout),
+		proxy:             newProxyClient(cfg.JSONRPC.HTTPTimeout, cfg.JSONRPC.MaxOpenConnections),
 		writeTimeout:      wsWriteTimeout,
 		pingInterval:      wsPingInterval,
 		wsOriginAllowAll:  allowAll,

@@ -98,17 +98,28 @@ func (w *wsConn) ReadMessage() (messageType int, p []byte, err error) {
 
 // newProxyClient forwards to this node's own JSON-RPC server; a zero timeout waits forever,
 // matching http-timeout.
-func newProxyClient(timeout time.Duration) *http.Client {
+func newProxyClient(timeout time.Duration, maxOpenConns int) *http.Client {
+	idle := proxyIdleConns(maxOpenConns)
 	// Not cloned from http.DefaultTransport, which an app may replace; no Proxy, since this targets the local node.
 	tr := &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: wsProxyDialTimeout, KeepAlive: wsProxyDialTimeout}).DialContext,
-		MaxIdleConns:        wsProxyMaxIdleConns,
-		MaxIdleConnsPerHost: wsProxyMaxIdleConns,
-		IdleConnTimeout:     wsProxyIdleConnTimeout,
+		MaxIdleConns:        idle,
+		MaxIdleConnsPerHost: idle,
+		// A zero MaxIdleConnsPerHost means the default of 2, so turn keep-alives off to keep none.
+		DisableKeepAlives: idle == 0,
+		IdleConnTimeout:   wsProxyIdleConnTimeout,
 	}
 	if timeout > 0 {
 		// Outlast the server's own deadline, so its last-moment reply (such as a sync tx's hash) still arrives.
 		timeout += wsProxyTimeoutMargin
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
+// Idle forwarding conns hold HTTP listener slots, so keep at most half of max-open-connections idle.
+func proxyIdleConns(maxOpenConns int) int {
+	if maxOpenConns <= 0 {
+		return wsProxyMaxIdleConns
+	}
+	return min(wsProxyMaxIdleConns, maxOpenConns/2)
 }

@@ -206,7 +206,7 @@ func TestTCPGetResponse(t *testing.T) {
 		t.Cleanup(func() { close(release) })
 		s := newTestServer(nil)
 		s.rpcAddr = strings.TrimPrefix(backend.URL, "http://")
-		s.proxy = newProxyClient(200 * time.Millisecond)
+		s.proxy = newProxyClient(200*time.Millisecond, 0)
 
 		errc := make(chan error, 1)
 		go func() {
@@ -230,7 +230,7 @@ func TestTCPGetResponse(t *testing.T) {
 		t.Cleanup(backend.Close)
 		s := newTestServer(nil)
 		s.rpcAddr = strings.TrimPrefix(backend.URL, "http://")
-		s.proxy = newProxyClient(httpTimeout)
+		s.proxy = newProxyClient(httpTimeout, 0)
 
 		_, err := s.tcpGetResponse([]byte(req))
 		require.NoError(t, err)
@@ -337,6 +337,31 @@ func TestServeHTTP_WriteFailureDropsPeer(t *testing.T) {
 				_ = tc.send(conn)
 				return serving.Load() == 0
 			}, 10*time.Second, 20*time.Millisecond, "the peer was kept after a failed write")
+		})
+	}
+}
+
+func TestNewProxyClientIdleConns(t *testing.T) {
+	testCases := []struct {
+		name          string
+		maxOpenConns  int
+		wantIdle      int
+		wantKeepAlive bool
+	}{
+		{"no limit", 0, wsProxyMaxIdleConns, true},
+		{"negative limit", -1, wsProxyMaxIdleConns, true},
+		{"one slot keeps no idle conn", 1, 0, false},
+		{"two slots", 2, 1, true},
+		{"small limit", 10, 5, true},
+		{"large limit", 100, wsProxyMaxIdleConns, true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, ok := newProxyClient(0, tc.maxOpenConns).Transport.(*http.Transport)
+			require.True(t, ok)
+			require.Equal(t, tc.wantIdle, tr.MaxIdleConns)
+			require.Equal(t, tc.wantIdle, tr.MaxIdleConnsPerHost)
+			require.Equal(t, tc.wantKeepAlive, !tr.DisableKeepAlives)
 		})
 	}
 }

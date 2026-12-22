@@ -184,38 +184,56 @@ func TestKVIndexer(t *testing.T) {
 	}
 }
 
-type blockingGetDB struct {
+type blockingDB struct {
 	*dbm.MemDB
-	hold            atomic.Bool
-	inGet           chan struct{}
-	release         chan struct{}
-	getsInFlight    atomic.Int32
-	closedDuringGet atomic.Bool
+	hold             atomic.Bool
+	entered          chan struct{}
+	release          chan struct{}
+	inFlight         atomic.Int32
+	closedDuringCall atomic.Bool
 }
 
-func (db *blockingGetDB) Get(key []byte) ([]byte, error) {
-	db.getsInFlight.Add(1)
-	defer db.getsInFlight.Add(-1)
+func (db *blockingDB) enter() (exit func()) {
+	db.inFlight.Add(1)
 	if db.hold.Load() {
-		db.inGet <- struct{}{}
+		db.entered <- struct{}{}
 		<-db.release
 	}
+	return func() { db.inFlight.Add(-1) }
+}
+
+func (db *blockingDB) Get(key []byte) ([]byte, error) {
+	defer db.enter()()
 	return db.MemDB.Get(key)
 }
 
-func (db *blockingGetDB) Close() error {
-	if db.getsInFlight.Load() > 0 {
-		db.closedDuringGet.Store(true)
+func (db *blockingDB) Iterator(start, end []byte) (dbm.Iterator, error) {
+	defer db.enter()()
+	return db.MemDB.Iterator(start, end)
+}
+
+func (db *blockingDB) ReverseIterator(start, end []byte) (dbm.Iterator, error) {
+	defer db.enter()()
+	return db.MemDB.ReverseIterator(start, end)
+}
+
+func (db *blockingDB) NewBatch() dbm.Batch {
+	defer db.enter()()
+	return db.MemDB.NewBatch()
+}
+
+func (db *blockingDB) Close() error {
+	if db.inFlight.Load() > 0 {
+		db.closedDuringCall.Store(true)
 	}
 	return db.MemDB.Close()
 }
 
 func TestKVIndexerClose(t *testing.T) {
 	calls := []struct {
-		name string
-		// Only the getters read through DB.Get, so only they can be held while Close is pending.
-		holdable bool
-		call     func(idxer *indexer.KVIndexer) error
+		name    string
+		wantErr bool
+		call    func(idxer *indexer.KVIndexer) error
 	}{
 		{"IndexBlock", false, func(idxer *indexer.KVIndexer) error {
 			return idxer.IndexBlock(&tmtypes.Block{}, nil)
@@ -238,13 +256,10 @@ func TestKVIndexerClose(t *testing.T) {
 		}},
 	}
 	for _, tc := range calls {
-		if !tc.holdable {
-			continue
-		}
 		t.Run(tc.name, func(t *testing.T) {
-			db := &blockingGetDB{
+			db := &blockingDB{
 				MemDB:   dbm.NewMemDB(),
-				inGet:   make(chan struct{}, 1),
+				entered: make(chan struct{}, 1),
 				release: make(chan struct{}),
 			}
 			// GetByBlockAndIndex goes on to look up this hash while Close is pending.
@@ -258,7 +273,7 @@ func TestKVIndexerClose(t *testing.T) {
 
 			readDone := make(chan error, 1)
 			go func() { readDone <- tc.call(idxer) }()
-			<-db.inGet
+			<-db.entered
 
 			closeDone := make(chan error, 1)
 			go func() { closeDone <- idxer.Close() }()
@@ -268,11 +283,15 @@ func TestKVIndexerClose(t *testing.T) {
 			close(db.release)
 			require.Eventually(t, func() bool { return len(readDone) > 0 }, 5*time.Second, 10*time.Millisecond,
 				"the read deadlocked behind the pending Close")
-			require.Error(t, <-readDone, "the DB holds no tx result")
+			if tc.wantErr {
+				require.Error(t, <-readDone, "the DB holds no tx result")
+			} else {
+				require.NoError(t, <-readDone)
+			}
 			require.Eventually(t, func() bool { return len(closeDone) > 0 }, 5*time.Second, 10*time.Millisecond,
 				"Close is blocked by a call that already returned")
 			require.NoError(t, <-closeDone)
-			require.False(t, db.closedDuringGet.Load(), "the DB was closed under an in-flight read")
+			require.False(t, db.closedDuringCall.Load(), "the DB was closed under an in-flight call")
 
 			for _, c := range calls {
 				require.ErrorIs(t, c.call(idxer), indexer.ErrClosed, c.name)
