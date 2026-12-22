@@ -535,12 +535,7 @@ func execTrace[T traceRequest](
 		return nil, err
 	}
 
-	resultData, err := json.Marshal(result)
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-
-	return resultData, nil
+	return result, nil
 }
 
 // TraceTx configures a new tracer according to the provided configuration, and
@@ -785,7 +780,7 @@ func (k *Keeper) prepareTrace(
 	msg *core.Message,
 	traceConfig *types.TraceConfig,
 	commitMessage bool,
-) (*interface{}, uint, error) {
+) (json.RawMessage, uint, error) {
 	txConfig := cfg.TxConfig
 	// Assemble the structured logger or the JavaScript tracer
 	var (
@@ -863,13 +858,12 @@ func (k *Keeper) prepareTrace(
 		return nil, 0, status.Error(codes.Internal, err.Error())
 	}
 
-	var result interface{}
-	result, err = tracer.GetResult()
+	result, err := tracer.GetResult()
 	if err != nil {
 		return nil, 0, status.Error(codes.Internal, err.Error())
 	}
 
-	return &result, txConfig.LogIndex + uint(len(res.Logs)), nil
+	return result, txConfig.LogIndex + uint(len(res.Logs)), nil
 }
 
 // BaseFee implements the Query/BaseFee gRPC method
