@@ -6,6 +6,10 @@
   runs on a finite KV gas meter, such as a chain's own `CallEVM` from a Cosmos
   message. Ship it at an upgrade height.
 - Eth txs keep the same gas used and state: the eth ante charges no KV gas.
+- BLOCKHASH, `GetHeaderHash` and `GetHistoryContractHash` read
+  `HistoryServeWindow` from the block config that BeginBlock caches, not from
+  live params. A `MsgUpdateParams` that changes the window mid-block now takes
+  effect from the next block, not for later txs in the same block.
 
 ## API changes
 
@@ -23,6 +27,9 @@
   `HeaderHashNum`.
 - `types.AccountKeeper` now requires `HasAccount`. The SDK account keeper has
   it; custom keepers and mocks must add it.
+- `DeductTxCostsFromUserBalance` checks the sender with `HasAccount`, not
+  `GetAccount`. On a metered KV gas config this charges slightly different
+  gas, so a downstream ante should keep `SetupEthContext` before it.
 - `CheckEthFeeCapAndValue` no longer checks the sender's balance. The ante
   handler must also run `VerifyEthAccount`, which checks the balance covers the
   value plus the gas, before it deducts fees.
