@@ -937,6 +937,36 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceCall_TimeoutAbortsEVM() {
 	suite.Require().ErrorContains(err, "execution timeout")
 }
 
+func (suite *GRPCServerTestSuiteSuite) TestTraceTx_TimeoutCoversPredecessors() {
+	suite.SetupTest()
+	contractAddr := suite.deployTestContract(suite.Address)
+	suite.Commit(suite.T())
+	recipient := common.HexToAddress("0x378c50D9264C63F3F92B806d4ee56E9D86FfB3Ec")
+	amount := sdkmath.NewIntWithDecimal(1, 18).BigInt()
+	predecessor := suite.transferERC20Token(suite.T(), contractAddr, suite.Address, recipient, amount)
+	txMsg := suite.transferERC20Token(suite.T(), contractAddr, suite.Address, recipient, amount)
+	suite.Commit(suite.T())
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := suite.EvmQueryClient.TraceTx(suite.Ctx, &types.QueryTraceTxRequest{
+			Msg:          txMsg,
+			Predecessors: []*types.MsgEthereumTx{predecessor},
+			TraceConfig: &types.TraceConfig{
+				Tracer:  "{step: function() { while (true) {} }, fault: function() {}, result: function() { return null; }}",
+				Timeout: "200ms",
+			},
+		})
+		errCh <- err
+	}()
+	select {
+	case err := <-errCh:
+		suite.Require().Equal(codes.DeadlineExceeded, status.Code(err), err)
+	case <-time.After(10 * time.Second):
+		suite.FailNow("trace did not stop at its timeout")
+	}
+}
+
 func (suite *GRPCServerTestSuiteSuite) TestNewKeeper_TraceCaps() {
 	suite.SetupTest()
 	timeout, limit := suite.App.EvmKeeper.TraceCapsForTest()

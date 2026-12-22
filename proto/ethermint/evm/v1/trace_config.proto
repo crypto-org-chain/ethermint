@@ -15,8 +15,8 @@ message TraceConfig {
 
   // tracer is a custom javascript tracer
   string tracer = 1;
-  // timeout overrides the default timeout of 5 seconds for JavaScript-based tracing
-  // calls
+  // timeout overrides the default trace timeout of 5 seconds; values above 30 seconds
+  // are capped at 30 seconds
   string timeout = 2;
   // reexec defines the number of blocks the tracer is willing to go back
   uint64 reexec = 3;
@@ -26,7 +26,8 @@ message TraceConfig {
   bool disable_storage = 6 [(gogoproto.jsontag) = "disableStorage"];
   // debug can be used to print output during capture end
   bool debug = 8;
-  // limit defines the maximum length of output, but zero means unlimited
+  // limit defines the maximum length of output; zero or values above 256 MiB use the
+  // 256 MiB cap
   int32 limit = 9;
   // overrides can be used to execute a trace using future fork rules
   ChainConfig overrides = 10;
