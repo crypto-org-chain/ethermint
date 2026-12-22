@@ -125,12 +125,6 @@ func makeRandHeader(height uint64) tmtypes.Header {
 	return h
 }
 
-func (suite *StateTransitionTestSuite) registerHeader(header tmtypes.Header) {
-	suite.Ctx.WithBlockHeight(header.Height)
-	suite.Ctx.WithHeaderHash(header.Hash())
-	suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
-}
-
 func (suite *StateTransitionTestSuite) TestGetHashFn() {
 	height := uint64(evmtypes.DefaultHeaderHashNum + 2)
 	header := makeRandHeader(height)
@@ -156,6 +150,18 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 			func(height int64) {
 				suite.Ctx = suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash())
 				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+			},
+			common.BytesToHash(hash),
+		},
+		{
+			"header moved to the EIP-2935 contract",
+			height - 1,
+			func(height int64) {
+				k := suite.App.EvmKeeper
+				k.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash()))
+				k.ProcessParentBlockHash(suite.Ctx.WithBlockHeight(height + 1))
+				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height))
+				suite.Require().True(moved)
 			},
 			common.BytesToHash(hash),
 		},

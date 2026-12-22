@@ -362,35 +362,58 @@ func (k Keeper) AddTransientGasUsed(ctx sdk.Context, gasUsed uint64) (uint64, er
 	return result, nil
 }
 
-// historyStorageSlot returns the EIP-2935 contract slot for height, or false if the contract is not deployed.
-func (k Keeper) historyStorageSlot(ctx sdk.Context, height uint64) (common.Hash, bool) {
+// deployedHistorySlot returns the EIP-2935 contract slot for height, or false if the contract is not deployed.
+func (k Keeper) deployedHistorySlot(ctx sdk.Context, height uint64) (common.Hash, bool) {
 	acct := k.GetAccount(ctx, ethparams.HistoryStorageAddress)
 	if acct == nil || !acct.IsContract() {
 		return common.Hash{}, false
 	}
-	var slot common.Hash
-	binary.BigEndian.PutUint64(slot[24:], height%k.GetParams(ctx).EffectiveHistoryServeWindow())
-	return slot, true
+	return k.historySlot(ctx, height), true
 }
 
-// SetHeaderHash stores the hash of the current block header in the store. Call it only after the block's txs.
+// historySlot returns the EIP-2935 contract slot that holds the hash of height.
+func (k Keeper) historySlot(ctx sdk.Context, height uint64) common.Hash {
+	var slot common.Hash
+	binary.BigEndian.PutUint64(slot[24:], height%k.GetParams(ctx).EffectiveHistoryServeWindow())
+	return slot
+}
+
+// SetHeaderHash stores the current block's hash in the legacy store, where it stays until the next block
+// moves it into the EIP-2935 contract, or until pruned when there is no contract.
 func (k Keeper) SetHeaderHash(ctx sdk.Context) {
 	height, err := ethermint.SafeUint64(ctx.BlockHeight())
 	if err != nil {
 		panic(err)
 	}
-	if slot, ok := k.historyStorageSlot(ctx, height); ok {
-		k.SetState(ctx, ethparams.HistoryStorageAddress, slot, ctx.HeaderHash())
-		return
-	}
-	// fallback old implementation
 	ctx.KVStore(k.storeKey).Set(types.GetHeaderHashKey(height), ctx.HeaderHash())
 }
 
+// ProcessParentBlockHash moves the parent block's hash from the legacy store into the EIP-2935 contract, as geth
+// does before a block's txs. Call it before any EVM code of the block. It does nothing without the contract or once moved.
+func (k Keeper) ProcessParentBlockHash(ctx sdk.Context) {
+	parent, err := ethermint.SafeUint64(ctx.BlockHeight() - 1)
+	if err != nil {
+		return
+	}
+	slot, ok := k.deployedHistorySlot(ctx, parent)
+	if !ok {
+		return
+	}
+	store := ctx.KVStore(k.storeKey)
+	key := types.GetHeaderHashKey(parent)
+	hash := store.Get(key)
+	if len(hash) == 0 {
+		return
+	}
+	k.SetState(ctx, ethparams.HistoryStorageAddress, slot, hash)
+	store.Delete(key)
+}
+
 // GetHistoryContractHash reads the hash of height from the EIP-2935 contract only, without the legacy store fallback.
+// The latest block's hash reaches the contract only when the next block's BeginBlock runs.
 // The contract is a ring of HistoryServeWindow slots, so height must be within that window of the current block.
 func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height uint64) (common.Hash, bool) {
-	slot, ok := k.historyStorageSlot(ctx, height)
+	slot, ok := k.deployedHistorySlot(ctx, height)
 	if !ok {
 		return common.Hash{}, false
 	}
@@ -398,19 +421,14 @@ func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height uint64) (common.H
 	return hash, hash != (common.Hash{})
 }
 
-// GetHeaderHash returns the hash of height from the EIP-2935 contract, falling back to the legacy header hash store.
+// GetHeaderHash returns the hash of height from the legacy store, which holds the latest block's hash until
+// the next block starts, falling back to the EIP-2935 contract.
 func (k Keeper) GetHeaderHash(ctx sdk.Context, height uint64) common.Hash {
-	if hash, ok := k.GetHistoryContractHash(ctx, height); ok {
-		return hash
+	if hash := ctx.KVStore(k.storeKey).Get(types.GetHeaderHashKey(height)); len(hash) > 0 {
+		return common.BytesToHash(hash)
 	}
-	// fall back to old behavior for retro compatibility
-	// TODO can be removed along with DeleteHeaderHash once HistoryStorage has been filled up in next protocol upgrade
-	store := ctx.KVStore(k.storeKey)
-	hashByte := store.Get(types.GetHeaderHashKey(height))
-	if len(hashByte) > 0 {
-		return common.BytesToHash(hashByte)
-	}
-	return common.Hash{}
+	hash, _ := k.GetHistoryContractHash(ctx, height)
+	return hash
 }
 
 // DeleteHeaderHash removes the hash of a block header from the store by height
