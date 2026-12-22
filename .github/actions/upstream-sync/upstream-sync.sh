@@ -279,7 +279,7 @@ compute_unsigned_reason() { # base-sha
   fi
 }
 
-# Pushes HEAD as <branch> and opens the PR, or prints the plan in dry-run mode.
+# Publishes the local commits as <branch>, signed through the API unless a mode change forbids it.
 open_pr() { # branch title body-file draft base-sha
   local branch=$1 title=$2 body=$3 draft=$4 base_sha=$5 kind=opened url
   local create=(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body-file "$body")
@@ -528,8 +528,8 @@ cmd_pin_bump() {
   git checkout -q -B "$branch"
   go mod edit "-require=$MODULE@$synced" "-replace=$MODULE=github.com/$FORK_REPO@$fork_sha"
   env -u GH_TOKEN bash -c "$POST_UPDATE"
-  if git diff --quiet; then die "go.mod is unchanged after post-update"; fi
-  dependency_files=$(git diff --name-only)
+  if git diff --quiet HEAD -- go.mod; then die "go.mod is unchanged after post-update"; fi
+  dependency_files=$(git diff --name-only HEAD)
   printf 'changed: %s\n' "$(printf '%s' "$dependency_files" | tr '\n' ' ')"
   git add -u
   git commit -q -m "chore(deps): bump $elem to $synced"

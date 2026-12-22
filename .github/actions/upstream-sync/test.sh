@@ -604,6 +604,9 @@ t_pin_bump_fails_when_post_update_leaves_gomod_unchanged() {
   [ "$RC" != 0 ] || fail "pin-bump must fail when go.mod ends up unchanged"
   assert_out "go.mod is unchanged after post-update"
   assert_not_out "would-be:"
+  run_pin POST_UPDATE='git add go.mod'
+  assert_rc 0
+  assert_out "would-be: opened"
 }
 
 # shellcheck disable=SC2016 # expanded by the script's bash -c
