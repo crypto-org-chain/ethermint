@@ -97,7 +97,7 @@ func (k *Keeper) NewEVM(
 //  2. The requested height is below current block height, follow EIP-2935.
 //  3. The requested height is above current block height, return empty
 //
-// p must be non-nil and must not change while the returned function is in use.
+// p must not change while the returned function is in use.
 func (k Keeper) GetHashFn(ctx sdk.Context, p *types.Params) vm.GetHashFunc {
 	return func(num64 uint64) common.Hash {
 		h, err := ethermint.SafeInt64(num64)
