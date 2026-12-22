@@ -619,8 +619,9 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 	hexBigInt := hexutil.Big(*big.NewInt(1))
 
 	var (
-		args   interface{}
-		gasCap uint64
+		args      interface{}
+		gasCap    uint64
+		overrides []byte
 	)
 	testCases := []struct {
 		msg             string
@@ -740,6 +741,19 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 			},
 			true,
 			ethparams.TxGas + ethparams.TxAccessListAddressGas,
+			false,
+		},
+		{
+			// The optimistic probe at (peak+stipend)*64/63 fails, so the search must continue above it.
+			"contract needing far more gas than it uses",
+			func() {
+				gasCheck := common.HexToAddress("0x1000000000000000000000000000000000000002")
+				args = types.TransactionArgs{To: &gasCheck}
+				// GAS PUSH3 1000000 GT PUSH1 10 JUMPI STOP JUMPDEST PUSH1 0 PUSH1 0 REVERT: reverts unless gasleft() >= 1000000
+				overrides = []byte(`{"` + gasCheck.Hex() + `":{"code":"0x5a620f424011600a57005b60006000fd"}}`)
+			},
+			true,
+			ethparams.TxGas + 2 + 1_000_000, // intrinsic gas, then GAS costs 2 before reading gasleft()
 			false,
 		},
 		{
@@ -890,6 +904,7 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 			suite.enableFeemarket = tc.enableFeemarket
 			suite.SetupTest()
 			gasCap = 25_000_000
+			overrides = nil
 			tc.malleate()
 
 			args, err := json.Marshal(&args)
@@ -898,6 +913,7 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 				Args:            args,
 				GasCap:          gasCap,
 				ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
+				Overrides:       overrides,
 			}
 			rsp, err := suite.EvmQueryClient.EstimateGas(suite.Ctx, &req)
 			if tc.expPass {
