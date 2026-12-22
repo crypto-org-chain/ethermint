@@ -93,6 +93,7 @@ type Keeper struct {
 	// queryMaxGasLimit max amount of gas allowed during a single tx execution, 0 means no limit
 	queryMaxGasLimit uint64
 
+	// traceCaps must be set by NewKeeper: a zero limit leaves StructLogger output unbounded
 	traceCaps traceCaps
 }
 

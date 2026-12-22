@@ -853,6 +853,7 @@ func (k *Keeper) prepareTrace(
 	return &result, txConfig.LogIndex + uint(len(res.Logs)), nil
 }
 
+// parseTimeout returns the default for an unset timeout and clamps the rest to the cap.
 func (c traceCaps) parseTimeout(requested string) (time.Duration, error) {
 	if requested == "" {
 		return defaultTraceTimeout, nil
@@ -864,7 +865,7 @@ func (c traceCaps) parseTimeout(requested string) (time.Duration, error) {
 	return min(timeout, c.timeout), nil
 }
 
-// outputLimit maps 0 (unlimited) to the cap as well.
+// outputLimit clamps the requested limit to the cap; 0 (unlimited) and negative values get the cap.
 func (c traceCaps) outputLimit(requested int32) int {
 	if requested <= 0 || requested > c.limit {
 		return int(c.limit)

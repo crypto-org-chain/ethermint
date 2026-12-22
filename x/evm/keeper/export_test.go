@@ -24,6 +24,11 @@ func (k *Keeper) SetTraceTimeoutCapForTest(timeout time.Duration) {
 	k.traceCaps.timeout = timeout
 }
 
+// TraceCapsForTest returns the trace timeout and StructLogger output caps.
+func (k Keeper) TraceCapsForTest() (time.Duration, int32) {
+	return k.traceCaps.timeout, k.traceCaps.limit
+}
+
 // SetTraceLimitCapForTest sets the StructLogger output cap for use in tests.
 func (k *Keeper) SetTraceLimitCapForTest(limit int32) {
 	k.traceCaps.limit = limit
