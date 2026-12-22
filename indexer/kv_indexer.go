@@ -76,7 +76,7 @@ func (kv *KVIndexer) Close() error {
 	return kv.db.Close()
 }
 
-// acquire holds off Close until the caller's closeMu.RUnlock, and only when it returns nil.
+// acquire holds off Close; on a nil return the caller must defer kv.closeMu.RUnlock().
 // Never nest it: a pending Close would block the inner call.
 func (kv *KVIndexer) acquire() error {
 	kv.closeMu.RLock()

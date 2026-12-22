@@ -351,7 +351,7 @@ func (w *wsConn) deadline(timeout time.Duration) time.Time {
 	return time.Now().Add(timeout)
 }
 
-// Close takes no lock: WriteJSON calls it while holding the lock, and gorilla allows Close concurrently with writes.
+// Close takes no lock, since WriteJSON calls it holding the lock; gorilla allows it during a write and it unblocks the writer.
 func (w *wsConn) Close() error {
 	return w.conn.Close()
 }

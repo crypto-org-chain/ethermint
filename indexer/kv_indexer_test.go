@@ -188,8 +188,7 @@ type blockingGetDB struct {
 	*dbm.MemDB
 	inGet        chan struct{}
 	release      chan struct{}
-	getsInFlight atomic.Int32
-	// Set when the DB is closed while a read is still using it.
+	getsInFlight    atomic.Int32
 	closedDuringGet atomic.Bool
 }
 
@@ -256,6 +255,31 @@ func TestKVIndexerClose(t *testing.T) {
 			require.ErrorIs(t, err, indexer.ErrClosed)
 			require.ErrorIs(t, idxer.IndexBlock(&tmtypes.Block{}, nil), indexer.ErrClosed)
 			require.NoError(t, idxer.Close(), "a second Close is a no-op")
+		})
+	}
+}
+
+func TestKVIndexerReleasesCloseOnReturn(t *testing.T) {
+	testCases := []struct {
+		name string
+		call func(idxer *indexer.KVIndexer)
+	}{
+		{"IndexBlock", func(idxer *indexer.KVIndexer) { _ = idxer.IndexBlock(&tmtypes.Block{}, nil) }},
+		{"LastIndexedBlock", func(idxer *indexer.KVIndexer) { _, _ = idxer.LastIndexedBlock() }},
+		{"FirstIndexedBlock", func(idxer *indexer.KVIndexer) { _, _ = idxer.FirstIndexedBlock() }},
+		{"GetByTxHash", func(idxer *indexer.KVIndexer) { _, _ = idxer.GetByTxHash(common.Hash{}) }},
+		{"GetByBlockAndIndex", func(idxer *indexer.KVIndexer) { _, _ = idxer.GetByBlockAndIndex(1, 0) }},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			idxer := indexer.NewKVIndexer(dbm.NewMemDB(), tmlog.NewNopLogger(), client.Context{})
+			tc.call(idxer)
+
+			closeDone := make(chan error, 1)
+			go func() { closeDone <- idxer.Close() }()
+			require.Eventually(t, func() bool { return len(closeDone) > 0 }, 5*time.Second, 10*time.Millisecond,
+				"Close is blocked by a call that already returned")
+			require.NoError(t, <-closeDone)
 		})
 	}
 }

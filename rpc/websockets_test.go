@@ -939,10 +939,10 @@ func TestTCPGetResponse(t *testing.T) {
 		}
 	})
 
-	t.Run("reply sent at the server's own timeout still arrives", func(t *testing.T) {
+	t.Run("reply after http-timeout but inside the margin arrives", func(t *testing.T) {
 		const httpTimeout = 100 * time.Millisecond
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(2 * httpTimeout)
+			time.Sleep(httpTimeout + wsProxyTimeoutMargin/2)
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
 		}))
 		t.Cleanup(backend.Close)
