@@ -48,7 +48,7 @@ type EVMIndexerService struct {
 	txIdxr   ethermint.EVMTxIndexer
 	client   rpcclient.Client
 	allowGap bool
-	// errorBackoff is ErrorBackoffDuration, overridable so tests can tell an interruptible backoff from a sleep.
+	// Tests set it past their stop budget, to tell an interruptible wait from a sleep.
 	errorBackoff time.Duration
 
 	ctx    context.Context

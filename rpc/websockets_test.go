@@ -941,6 +941,23 @@ func TestTCPGetResponse(t *testing.T) {
 		}
 	})
 
+	t.Run("forwards when an app replaced http.DefaultTransport", func(t *testing.T) {
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
+		}))
+		t.Cleanup(backend.Close)
+		orig := http.DefaultTransport
+		http.DefaultTransport = roundTripperFunc(orig.RoundTrip)
+		t.Cleanup(func() { http.DefaultTransport = orig })
+
+		s := &websocketsServer{
+			rpcAddr: strings.TrimPrefix(backend.URL, "http://"),
+			proxy:   newProxyClient(time.Second),
+		}
+		_, err := s.tcpGetResponse([]byte(req))
+		require.NoError(t, err)
+	})
+
 	t.Run("reply after http-timeout but inside the margin arrives", func(t *testing.T) {
 		const httpTimeout = 100 * time.Millisecond
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1064,3 +1081,7 @@ func TestServeHTTP_WriteFailureDropsPeer(t *testing.T) {
 		})
 	}
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

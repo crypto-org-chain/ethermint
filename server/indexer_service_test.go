@@ -107,8 +107,7 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 		wantIndexed []int64
 	}{
 		{
-			name:     "indexes every announced block",
-			malleate: func(*fakeIndexerClient, *EVMIndexerService) {},
+			name: "indexes every announced block",
 			stopWhen: func(_ *fakeIndexerClient, idx *recordingIndexer) bool {
 				return len(idx.indexed()) == lastHeight-1
 			},
@@ -139,7 +138,12 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 			client := &fakeIndexerClient{headers: make(chan ctypes.ResultEvent), release: make(chan struct{})}
 			idx := &recordingIndexer{}
 			svc := NewEVMIndexerService(idx, client, false)
-			tc.malleate(client, svc)
+			if tc.malleate != nil {
+				tc.malleate(client, svc)
+			}
+			releaseBlock := sync.OnceFunc(func() { close(client.release) })
+			// On a failed assertion, unblock the held fetch so the run goroutine can exit.
+			s.T().Cleanup(releaseBlock)
 			s.Require().NoError(svc.Start())
 
 			for h := int64(2); h <= lastHeight; h++ {
@@ -148,7 +152,7 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 			s.Require().Eventually(func() bool { return tc.stopWhen(client, idx) }, 5*time.Second, 10*time.Millisecond)
 
 			s.Require().NoError(svc.Stop())
-			close(client.release)
+			releaseBlock()
 			stopped := make(chan struct{})
 			go func() {
 				svc.Wait()

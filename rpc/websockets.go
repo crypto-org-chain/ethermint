@@ -79,6 +79,9 @@ const (
 	// wsProxyMaxIdleConns stays small: idle forwarding conns count against the HTTP max-open-connections.
 	wsProxyMaxIdleConns  = 16
 	wsProxyTimeoutMargin = time.Second
+	// The dial and idle values match http.DefaultTransport.
+	wsProxyDialTimeout     = 30 * time.Second
+	wsProxyIdleConnTimeout = 90 * time.Second
 )
 
 type WebsocketsServer interface {
@@ -718,12 +721,12 @@ func (s *websocketsServer) tcpGetAndSendResponse(wsConn *wsConn, mb []byte) erro
 // newProxyClient forwards to this node's own JSON-RPC server; a zero timeout waits forever,
 // matching http-timeout.
 func newProxyClient(timeout time.Duration) *http.Client {
-	// Built from scratch: a downstream app may replace http.DefaultTransport, and no proxy applies to this node.
+	// Not cloned from http.DefaultTransport, which an app may replace; no Proxy, since this targets the local node.
 	tr := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:         (&net.Dialer{Timeout: wsProxyDialTimeout, KeepAlive: wsProxyDialTimeout}).DialContext,
 		MaxIdleConns:        wsProxyMaxIdleConns,
 		MaxIdleConnsPerHost: wsProxyMaxIdleConns,
-		IdleConnTimeout:     90 * time.Second,
+		IdleConnTimeout:     wsProxyIdleConnTimeout,
 	}
 	if timeout > 0 {
 		// Outlast the server's own deadline, so its last-moment reply (such as a sync tx's hash) still arrives.
