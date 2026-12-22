@@ -215,7 +215,7 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 			tc.malleate(int64(tc.height))
 			suite.Ctx = suite.Ctx.WithBlockHeight(header.Height)
 			params := suite.App.EvmKeeper.GetParams(suite.Ctx)
-			hash := suite.App.EvmKeeper.GetHashFn(suite.Ctx, &params)(tc.height)
+			hash := suite.App.EvmKeeper.GetHashFn(suite.Ctx, params.HeaderHashNum, params.HistoryServeWindow)(tc.height)
 			suite.Require().Equal(tc.expHash, hash)
 		})
 	}
@@ -1011,13 +1011,29 @@ func (suite *StateTransitionTestSuite) TestSetCodeAuthorizationSurvivesFailedExe
 	}
 }
 
+type logAppendHook struct{ log *ethtypes.Log }
+
+func (h logAppendHook) PostTxProcessing(_ sdk.Context, _ *core.Message, receipt *ethtypes.Receipt) error {
+	receipt.Logs = append(receipt.Logs, h.log)
+	return nil
+}
+
 func (suite *StateTransitionTestSuite) TestApplyTransactionLogsAndBloom() {
+	emitter := common.HexToAddress("0x000000000000000000000000000000000000106e")
+	hookLog := &ethtypes.Log{Address: common.HexToAddress("0x000000000000000000000000000000000000400c"), TxHash: common.HexToHash("0x01")}
+	// The bloom is built before the hooks run, so it covers only the logs the EVM emitted.
+	var evmBloom ethtypes.Bloom
+	for _, b := range [][]byte{emitter.Bytes(), common.HexToHash("0xaa").Bytes(), common.HexToHash("0xbb").Bytes(), common.HexToHash("0xcc").Bytes()} {
+		evmBloom.Add(b)
+	}
 	testCases := []struct {
-		name  string
-		hooks types.EvmHooks
+		name    string
+		hooks   types.EvmHooks
+		expHook bool
 	}{
-		{"without hooks", nil},
-		{"with a hook", keeper.NewMultiEvmHooks(&LogRecordHook{})},
+		{"without hooks", nil, false},
+		{"with a hook", keeper.NewMultiEvmHooks(&LogRecordHook{}), false},
+		{"with a hook that appends a log", keeper.NewMultiEvmHooks(logAppendHook{hookLog}), true},
 	}
 	for _, tc := range testCases {
 		suite.Run(tc.name, func() {
@@ -1028,7 +1044,6 @@ func (suite *StateTransitionTestSuite) TestApplyTransactionLogsAndBloom() {
 			}
 
 			// LOG2(0, 32, 0xaa, 0xbb) LOG1(0, 32, 0xcc) STOP
-			emitter := common.HexToAddress("0x000000000000000000000000000000000000106e")
 			vmdb := suite.StateDB()
 			vmdb.SetCode(emitter, common.FromHex("0x60bb60aa60206000a260cc60206000a100"), 0)
 			suite.Require().NoError(vmdb.Commit())
@@ -1051,18 +1066,22 @@ func (suite *StateTransitionTestSuite) TestApplyTransactionLogsAndBloom() {
 			res, err := k.EthereumTx(ctx, msg)
 			suite.Require().NoError(err)
 			suite.Require().False(res.Failed(), res.VmError)
-			suite.Require().Len(res.Logs, 2)
+			// The EVM leaves TxHash unset; the hook's log keeps its own.
+			expLogs := []*ethtypes.Log{{Address: emitter}, {Address: emitter}}
+			if tc.expHook {
+				expLogs = append(expLogs, hookLog)
+			}
+			suite.Require().Len(res.Logs, len(expLogs))
 			for i, log := range res.Logs {
-				suite.Require().Equal(emitter.Hex(), log.Address)
-				suite.Require().Equal(uint64(i), log.Index)
+				suite.Require().Equal(expLogs[i].Address, common.HexToAddress(log.Address))
+				suite.Require().Equal(expLogs[i].TxHash.Hex(), log.TxHash)
 			}
 
 			k.CollectTxBloom(ctx)
 			events := ctx.EventManager().Events()
 			bloomEvent := events[len(events)-1]
 			suite.Require().Equal(types.EventTypeBlockBloom, bloomEvent.Type)
-			want := ethtypes.CreateBloom(&ethtypes.Receipt{Logs: types.LogsToEthereum(res.Logs)})
-			suite.Require().Equal(string(want.Big().Bytes()), bloomEvent.Attributes[0].Value)
+			suite.Require().Equal(string(evmBloom.Big().Bytes()), bloomEvent.Attributes[0].Value)
 		})
 	}
 }

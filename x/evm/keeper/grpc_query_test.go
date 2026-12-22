@@ -2013,6 +2013,46 @@ func (suite *GRPCServerTestSuiteSuite) TestSimulator_ContractCreation() {
 	suite.Require().NotEmpty(resp.Result)
 }
 
+func (suite *GRPCServerTestSuiteSuite) TestSimulator_BlockHashFromCustomHistoryWindow() {
+	suite.SetupTest()
+	const height = 25 // past the custom window, so a call that used the default window reads another slot
+	hash := common.BytesToHash([]byte("block 25"))
+	params := suite.App.EvmKeeper.GetParams(suite.Ctx)
+	params.HistoryServeWindow = 10
+	suite.Require().NoError(suite.App.EvmKeeper.SetParams(suite.Ctx, params))
+	suite.App.EvmKeeper.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(hash.Bytes()))
+	suite.Ctx = suite.Ctx.WithBlockHeight(height + 1)
+	suite.App.EvmKeeper.ProcessParentBlockHash(suite.Ctx)
+	suite.App.EvmKeeper.DeleteHeaderHash(suite.Ctx, height) // as the prune does, so only the contract holds it
+	_, inContract := suite.App.EvmKeeper.GetHistoryContractHash(suite.Ctx, height, params.HistoryServeWindow)
+	suite.Require().True(inContract)
+
+	contract := tests.GenerateAddress()
+	// BLOCKHASH(25), returned as 32 bytes.
+	code := hexutil.Bytes{0x60, height, 0x40, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3}
+	callJSON, err := json.Marshal(map[string]any{"from": suite.Address.Hex(), "to": contract.Hex(), "gas": hexutil.EncodeUint64(100_000)})
+	suite.Require().NoError(err)
+	opts := rpctypes.SimOpts{
+		BlockStateCalls: []rpctypes.SimBlock{{
+			StateOverrides: &rpctypes.SimStateOverride{contract: rpctypes.SimOverrideAccount{Code: &code}},
+			Calls:          []json.RawMessage{callJSON},
+		}},
+	}
+	resp, err := suite.simulateRequest(opts, suite.ctxBaseHeader(25_000_000), 25_000_000)
+	suite.Require().NoError(err)
+	suite.Require().Empty(resp.ErrorMessage)
+
+	var blocks []struct {
+		Calls []struct {
+			ReturnData hexutil.Bytes `json:"returnData"`
+		} `json:"calls"`
+	}
+	suite.Require().NoError(json.Unmarshal(resp.Result, &blocks))
+	suite.Require().Len(blocks, 1)
+	suite.Require().Len(blocks[0].Calls, 1)
+	suite.Require().Equal(hash.Bytes(), []byte(blocks[0].Calls[0].ReturnData))
+}
+
 // TestSimulator_SelfDestructInLaterCall checks EIP-6780 across simulated calls:
 // a contract deployed by an earlier call must survive SELFDESTRUCT in a later one.
 func (suite *GRPCServerTestSuiteSuite) TestSimulator_SelfDestructInLaterCall() {

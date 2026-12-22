@@ -108,7 +108,7 @@ func NewLogsFromEth(ethlogs []*ethtypes.Log) []*Log {
 		return nil
 	}
 	logs := make([]*Log, len(ethlogs))
-	// Logs of one tx share TxHash and BlockHash, so format each once.
+	// Reformat a hash only when it changes: EVM logs of one tx share it, hook-appended logs may not.
 	var txHash, blockHash string
 	for i, ethlog := range ethlogs {
 		if i == 0 || ethlog.TxHash != ethlogs[i-1].TxHash {

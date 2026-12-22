@@ -52,7 +52,7 @@ The `anteHandler` is run for every transaction. It checks if the `Tx` is an Ethe
     - transaction's gas limit is lower than the intrinsic gas
     - user doesn't have enough balance to deduct the transaction fees (gas_limit * gas_price)
     - transaction or block gas meter runs out of gas
-- `CanTransferDecorator` checks the fee cap against the base fee and rejects a negative value; the account verification above already checks the balance covers the value.
+- `CheckEthFeeCapAndValue` checks the fee cap against the base fee and rejects a negative value; the account verification above already checks the balance covers the value.
 - `EthIncrementSenderSequenceDecorator(ak)`  handles incrementing the sequence of the signer (i.e sender). If the transaction is a contract creation, the nonce will be incremented during the transaction execution and not within this AnteHandler decorator.
 
 The options `authante.NewMempoolFeeDecorator()`, `authante.NewTxTimeoutHeightDecorator()` and `authante.NewValidateMemoDecorator(ak)` are the same as for a Cosmos `Tx`. Click [here](https://docs.cosmos.network/master/basics/gas-fees.html#antehandler) for more on the `anteHandler`.

@@ -15,7 +15,6 @@ type EVMResult struct {
 
 	// Hash is the ethereum transaction hash in hex format
 	Hash string
-	// Logs are the ethereum logs emitted by the execution
 	Logs []*ethtypes.Log
 	// Ret is the returned data from evm function (result or data supplied with revert opcode)
 	Ret []byte

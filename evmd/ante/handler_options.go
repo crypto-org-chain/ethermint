@@ -133,7 +133,7 @@ func newEthAnteHandler(options HandlerOptions) sdk.AnteHandler {
 			return ctx, err
 		}
 
-		if err := evmante.CheckEthCanTransfer(tx, baseFee, rules); err != nil {
+		if err := evmante.CheckEthFeeCapAndValue(tx, baseFee, rules); err != nil {
 			return ctx, err
 		}
 

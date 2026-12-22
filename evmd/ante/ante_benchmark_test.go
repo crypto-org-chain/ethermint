@@ -26,6 +26,7 @@ func BenchmarkEthAnteHandler(b *testing.B) {
 	for _, tc := range testCases {
 		b.Run(tc.name, func(b *testing.B) {
 			s := &AnteTestSuite{enableLondonHF: true}
+			// The suite needs a *testing.T; a failed setup assertion ends the benchmark without a message.
 			s.SetT(&testing.T{})
 			s.SetupTest()
 

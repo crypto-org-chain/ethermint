@@ -648,8 +648,7 @@ func (suite *AnteTestSuite) TestEthGasConsumeDecorator() {
 	}
 }
 
-func (suite *AnteTestSuite) TestCanTransferDecorator() {
-	addr, privKey := tests.NewAddrKey()
+func (suite *AnteTestSuite) TestCheckEthFeeCapAndValue() {
 	suite.app.FeeMarketKeeper.SetBaseFee(suite.ctx, big.NewInt(100))
 
 	evmParams := suite.app.EvmKeeper.GetParams(suite.ctx)
@@ -693,42 +692,20 @@ func (suite *AnteTestSuite) TestCanTransferDecorator() {
 		&ethtypes.AccessList{},
 	)
 
-	for _, tx := range []*evmtypes.MsgEthereumTx{tx, tx3} {
-		tx.From = addr.Bytes()
-
-		err := tx.Sign(suite.ethSigner, tests.NewSigner(privKey))
-		suite.Require().NoError(err)
-	}
-
-	var vmdb *statedb.StateDB
-
 	testCases := []struct {
-		name     string
-		tx       sdk.Tx
-		malleate func()
-		expPass  bool
+		name    string
+		tx      sdk.Tx
+		expPass bool
 	}{
-		{"invalid transaction type", &invalidTx{}, func() {}, false},
-		{"fee cap below the base fee", tx2, func() {}, false},
-		{"negative value", tx3, func() {}, false},
-		{
-			"success",
-			tx,
-			func() {
-				acc := suite.app.AccountKeeper.NewAccountWithAddress(suite.ctx, addr.Bytes())
-				suite.app.AccountKeeper.SetAccount(suite.ctx, acc)
-			},
-			true,
-		},
+		{"invalid transaction type", &invalidTx{}, false},
+		{"fee cap below the base fee", tx2, false},
+		{"negative value", tx3, false},
+		{"success", tx, true},
 	}
 
 	for _, tc := range testCases {
 		suite.Run(tc.name, func() {
-			vmdb = suite.StateDB()
-			tc.malleate()
-			suite.Require().NoError(vmdb.Commit())
-
-			err := ante.CheckEthCanTransfer(tc.tx, baseFee, rules)
+			err := ante.CheckEthFeeCapAndValue(tc.tx, baseFee, rules)
 
 			if tc.expPass {
 				suite.Require().NoError(err)

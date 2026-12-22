@@ -8,19 +8,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var (
+	testEthLogs = []*ethtypes.Log{{
+		Address: common.HexToAddress("0x1234567890abcdef1234567890abcdef12345678"),
+		Topics:  []common.Hash{common.HexToHash("0xabcd")},
+		Data:    []byte("test data"),
+		Index:   2,
+	}}
+	testProtoLogs = []*Log{{
+		Address:   "0x1234567890abcdef1234567890abcdef12345678",
+		Topics:    []string{"0x000000000000000000000000000000000000000000000000000000000000abcd"},
+		Data:      []byte("test data"),
+		Index:     2,
+		TxHash:    "0x0000000000000000000000000000000000000000000000000000000000000000",
+		BlockHash: "0x0000000000000000000000000000000000000000000000000000000000000000",
+	}}
+)
+
 func TestEVMResult_ToMsgResponse(t *testing.T) {
-	logs := []*ethtypes.Log{
-		{
-			Address: common.HexToAddress("0x1234567890abcdef1234567890abcdef12345678"),
-			Topics:  []common.Hash{common.HexToHash("0xabcd")},
-			Data:    []byte("test data"),
-		},
-	}
 	blockHash := []byte("block_hash_bytes")
 
 	result := &EVMResult{
 		Hash:             "0xabc123",
-		Logs:             logs,
+		Logs:             testEthLogs,
 		Ret:              []byte("return data"),
 		VmError:          "",
 		GasUsed:          21000,
@@ -31,7 +41,7 @@ func TestEVMResult_ToMsgResponse(t *testing.T) {
 	msgResponse := result.ToMsgResponse()
 
 	require.Equal(t, result.Hash, msgResponse.Hash)
-	require.Equal(t, NewLogsFromEth(result.Logs), msgResponse.Logs)
+	require.Equal(t, testProtoLogs, msgResponse.Logs)
 	require.Equal(t, result.Ret, msgResponse.Ret)
 	require.Equal(t, result.VmError, msgResponse.VmError)
 	require.Equal(t, result.GasUsed, msgResponse.GasUsed)
@@ -39,18 +49,11 @@ func TestEVMResult_ToMsgResponse(t *testing.T) {
 }
 
 func TestEVMResult_ToEthCallResponse(t *testing.T) {
-	logs := []*ethtypes.Log{
-		{
-			Address: common.HexToAddress("0x1234567890abcdef1234567890abcdef12345678"),
-			Topics:  []common.Hash{common.HexToHash("0xabcd")},
-			Data:    []byte("test data"),
-		},
-	}
 	blockHash := []byte("block_hash_bytes")
 
 	result := &EVMResult{
 		Hash:             "0xabc123",
-		Logs:             logs,
+		Logs:             testEthLogs,
 		Ret:              []byte("return data"),
 		VmError:          "execution reverted",
 		GasUsed:          21000,
@@ -61,7 +64,7 @@ func TestEVMResult_ToEthCallResponse(t *testing.T) {
 	ethCallResponse := result.ToEthCallResponse()
 
 	require.Equal(t, result.Hash, ethCallResponse.Hash)
-	require.Equal(t, NewLogsFromEth(result.Logs), ethCallResponse.Logs)
+	require.Equal(t, testProtoLogs, ethCallResponse.Logs)
 	require.Equal(t, result.Ret, ethCallResponse.Ret)
 	require.Equal(t, result.VmError, ethCallResponse.VmError)
 	require.Equal(t, result.GasUsed, ethCallResponse.GasUsed)

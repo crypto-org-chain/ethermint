@@ -205,9 +205,9 @@ func CheckEthGasConsume(
 	return newCtx, nil
 }
 
-// CheckEthCanTransfer checks each message's fee cap against the base fee and rejects a negative value.
+// CheckEthFeeCapAndValue checks each message's fee cap against the base fee and rejects a negative value.
 // It doesn't check the sender's balance: VerifyEthAccount already checks it covers the value plus the gas.
-func CheckEthCanTransfer(tx sdk.Tx, baseFee *big.Int, rules params.Rules) error {
+func CheckEthFeeCapAndValue(tx sdk.Tx, baseFee *big.Int, rules params.Rules) error {
 	for _, msg := range tx.GetMsgs() {
 		msgEthTx, ok := msg.(*evmtypes.MsgEthereumTx)
 		if !ok {
