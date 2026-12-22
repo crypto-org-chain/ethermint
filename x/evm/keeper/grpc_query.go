@@ -509,6 +509,9 @@ func execTrace[T traceRequest](
 
 	msg, err := msgCb(ctx, cfg, req.GetTraceConfig())
 	if err != nil {
+		if _, ok := status.FromError(err); ok {
+			return nil, err
+		}
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
@@ -543,6 +546,14 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 		k,
 		baseFee,
 		func(ctx sdk.Context, cfg *EVMConfig, traceConfig *types.TraceConfig) (*core.Message, error) {
+			// Predecessors are caller-supplied, so a looping one must not outlive the trace timeout.
+			timeout, err := k.traceCaps.parseTimeout(traceConfig.GetTimeout())
+			if err != nil {
+				return nil, err
+			}
+			replayCtx, cancel := context.WithTimeout(ctx.Context(), timeout)
+			defer cancel()
+
 			// The replay runs on the parent block's state, so store the parent hash first, as geth's tracers do.
 			k.ProcessParentBlockHash(ctx)
 			signer := ethtypes.MakeSigner(cfg.ChainConfig, big.NewInt(ctx.BlockHeight()), uint64(ctx.BlockTime().Unix())) //#nosec G115
@@ -566,7 +577,13 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 						"index", i, "hash", ethTx.Hash().Hex(), "err", err.Error())
 					continue
 				}
-				rsp, err := k.ApplyMessageWithConfig(ctx, msg, cfg, true)
+				rsp, err := k.ApplyMessageWithConfig(ctx.WithContext(replayCtx), msg, cfg, true)
+				if errors.Is(err, types.ErrExecutionAborted) {
+					if errors.Is(replayCtx.Err(), context.DeadlineExceeded) {
+						return nil, status.Error(codes.DeadlineExceeded, "execution timeout")
+					}
+					return nil, err
+				}
 				if err != nil {
 					k.Logger(ctx).Error("trace: predecessor replay failed, trace state may be incomplete",
 						"index", i, "hash", ethTx.Hash().Hex(), "err", err.Error())

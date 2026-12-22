@@ -937,33 +937,76 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceCall_TimeoutAbortsEVM() {
 	suite.Require().ErrorContains(err, "execution timeout")
 }
 
-func (suite *GRPCServerTestSuiteSuite) TestTraceTx_TimeoutCoversPredecessors() {
-	suite.SetupTest()
-	contractAddr := suite.deployTestContract(suite.Address)
-	suite.Commit(suite.T())
+func (suite *GRPCServerTestSuiteSuite) TestTraceTx_Predecessors() {
 	recipient := common.HexToAddress("0x378c50D9264C63F3F92B806d4ee56E9D86FfB3Ec")
 	amount := sdkmath.NewIntWithDecimal(1, 18).BigInt()
-	predecessor := suite.transferERC20Token(suite.T(), contractAddr, suite.Address, recipient, amount)
-	txMsg := suite.transferERC20Token(suite.T(), contractAddr, suite.Address, recipient, amount)
-	suite.Commit(suite.T())
+	testCases := []struct {
+		name           string
+		loopingReplay  bool
+		tracer         string
+		expCode        codes.Code
+		expNonceOffset uint64
+	}{
+		{
+			name:    "custom tracer does not run on predecessors",
+			tracer:  "{step: function() { while (true) {} }, fault: function() {}, result: function() { return null; }}",
+			expCode: codes.DeadlineExceeded,
+		},
+		{
+			name:          "looping predecessor stops at the timeout",
+			loopingReplay: true,
+			expCode:       codes.DeadlineExceeded,
+		},
+		{
+			// A nil tracer would skip the predecessor's nonce bump under DebugTrace.
+			name:           "predecessor bumps the sender nonce",
+			tracer:         "{step: function() {}, fault: function() {}, result: function(ctx, db) { return db.getNonce(ctx.from); }}",
+			expCode:        codes.OK,
+			expNonceOffset: 2,
+		},
+	}
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			contractAddr := suite.deployTestContract(suite.Address)
+			suite.Commit(suite.T())
+			predecessor := suite.transferERC20Token(suite.T(), contractAddr, suite.Address, recipient, amount)
+			txMsg := suite.transferERC20Token(suite.T(), contractAddr, suite.Address, recipient, amount)
+			suite.Commit(suite.T())
+			nonce := suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address)
+			if tc.loopingReplay {
+				chainID := suite.App.EvmKeeper.ChainID()
+				// JUMPDEST PUSH1 0 JUMP as init code, with gas to spin for minutes. The current nonce
+				// is the ERC20 contract address, as the msg server leaves nonce bumps to the ante handler.
+				predecessor = types.NewTx(chainID, nonce+1, nil, nil, 400_000_000_000, nil, nil, nil, common.FromHex("0x5b600056"), nil)
+				predecessor.From = suite.Address.Bytes()
+				suite.Require().NoError(predecessor.Sign(ethtypes.LatestSignerForChainID(chainID), suite.Signer))
+			}
 
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := suite.EvmQueryClient.TraceTx(suite.Ctx, &types.QueryTraceTxRequest{
-			Msg:          txMsg,
-			Predecessors: []*types.MsgEthereumTx{predecessor},
-			TraceConfig: &types.TraceConfig{
-				Tracer:  "{step: function() { while (true) {} }, fault: function() {}, result: function() { return null; }}",
-				Timeout: "200ms",
-			},
+			type traceResult struct {
+				rsp *types.QueryTraceTxResponse
+				err error
+			}
+			resCh := make(chan traceResult, 1)
+			go func() {
+				rsp, err := suite.EvmQueryClient.TraceTx(suite.Ctx, &types.QueryTraceTxRequest{
+					Msg:          txMsg,
+					Predecessors: []*types.MsgEthereumTx{predecessor},
+					TraceConfig:  &types.TraceConfig{Tracer: tc.tracer, Timeout: "200ms", TraceReplay: true},
+				})
+				resCh <- traceResult{rsp, err}
+			}()
+			var res traceResult
+			select {
+			case res = <-resCh:
+			case <-time.After(5 * time.Second):
+				suite.FailNow("trace did not stop at its timeout")
+			}
+			suite.Require().Equal(tc.expCode, status.Code(res.err), res.err)
+			if tc.expCode == codes.OK {
+				suite.Require().Equal(fmt.Sprint(nonce+tc.expNonceOffset), string(res.rsp.Data))
+			}
 		})
-		errCh <- err
-	}()
-	select {
-	case err := <-errCh:
-		suite.Require().Equal(codes.DeadlineExceeded, status.Code(err), err)
-	case <-time.After(10 * time.Second):
-		suite.FailNow("trace did not stop at its timeout")
 	}
 }
 
