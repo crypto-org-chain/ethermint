@@ -22,7 +22,6 @@ import (
 	"github.com/evmos/ethermint/rpc/stream"
 )
 
-// countServing wraps s with a count of the connections it is still serving.
 func countServing(s *websocketsServer) (http.Handler, *atomic.Int32) {
 	serving := new(atomic.Int32)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -205,10 +204,9 @@ func TestTCPGetResponse(t *testing.T) {
 		backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 		t.Cleanup(backend.Close)
 		t.Cleanup(func() { close(release) })
-		s := &websocketsServer{
-			rpcAddr: strings.TrimPrefix(backend.URL, "http://"),
-			proxy:   newProxyClient(200 * time.Millisecond),
-		}
+		s := newTestServer(nil)
+		s.rpcAddr = strings.TrimPrefix(backend.URL, "http://")
+		s.proxy = newProxyClient(200 * time.Millisecond)
 
 		errc := make(chan error, 1)
 		go func() {
@@ -230,10 +228,9 @@ func TestTCPGetResponse(t *testing.T) {
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x1"}`))
 		}))
 		t.Cleanup(backend.Close)
-		s := &websocketsServer{
-			rpcAddr: strings.TrimPrefix(backend.URL, "http://"),
-			proxy:   newProxyClient(httpTimeout),
-		}
+		s := newTestServer(nil)
+		s.rpcAddr = strings.TrimPrefix(backend.URL, "http://")
+		s.proxy = newProxyClient(httpTimeout)
 
 		_, err := s.tcpGetResponse([]byte(req))
 		require.NoError(t, err)

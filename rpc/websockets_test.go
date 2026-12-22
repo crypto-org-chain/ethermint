@@ -433,9 +433,7 @@ func TestReadLoop_IgnoredDuplicateMethodKeepsRouting(t *testing.T) {
 }
 
 func TestReadLoop_BatchForwardFailureStillAnswersRejections(t *testing.T) {
-	s := newTestServer(nil)
-	s.rpcAddr = "127.0.0.1:1"
-	conn := dialTestWS(t, s)
+	conn := dialTestWS(t, newTestServer(nil))
 	require.NoError(t, conn.WriteJSON([]map[string]interface{}{
 		{"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber"},
 		{"jsonrpc": "2.0", "id": 2, "method": _methodEthSendRawTransactionSync, "params": []interface{}{"0x00"}},
@@ -600,7 +598,6 @@ func TestReadLoop_ErrorResponses(t *testing.T) {
 			"invalid parameters", errCodeInvalidRequest, "6",
 		},
 		{
-			// rpcAddr is unset, so forwarding to the HTTP server fails
 			"forwarded method fails",
 			map[string]interface{}{"jsonrpc": "2.0", "id": 8, "method": "eth_blockNumber", "params": []interface{}{}},
 			"Could not perform request", errCodeInvalidRequest, "8",
@@ -692,6 +689,8 @@ func newTestServer(events *stream.RPCStream) *websocketsServer {
 	cfg.JSONRPC.API = []string{"eth"}
 	s := NewWebsocketsServer(context.Background(), client.Context{}, log.NewNopLogger(), events, cfg).(*websocketsServer)
 	s.wsOriginAllowAll = true
+	// Nothing listens on port 1, so forwarding fails unless a test points rpcAddr at a backend.
+	s.rpcAddr = "127.0.0.1:1"
 	return s
 }
 
