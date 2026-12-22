@@ -7,6 +7,12 @@ on:
       - release/**
   workflow_dispatch:
 
+# Read-only even if the repo default is write: Dependabot PRs run unreviewed dependency code here.
+# get-diff-action looks up the PR of a push or manual run on a non-default branch.
+permissions:
+  contents: read
+  pull-requests: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
