@@ -1,0 +1,47 @@
+# upstream-sync
+
+Composite action that keeps a crypto-org-chain fork in step with its upstream patch releases.
+
+- `mode: sync` cherry-picks (`-x`) the upstream commits missing from a fork branch and opens a PR. A conflict stops the run and opens a draft PR that lists the remaining commits, or an issue if the first commit conflicts. Merge these PRs with a merge commit or rebase, not squash.
+- `mode: pin-bump` opens a PR in a downstream repo (ethermint) that moves the `go.mod` require and replace lines to the newest upstream tag the fork already contains.
+
+Re-runs are safe: an open PR for the same tag or an older sync branch, or a closed (rejected) PR for the same tag, skips the run. The step summary and the `result` output say which case happened.
+
+## Setup
+
+Create a GitHub App installed on the fork with read and write on contents, pull requests, issues and workflows. Store its id and key as the secrets `APP_ID` and `APP_PRIVATE_KEY`. The app token is needed because `GITHUB_TOKEN` cannot trigger CI on the PR and cannot push workflow files. Commits are replayed through the GraphQL API so GitHub signs them as the app; commits that touch file modes or symlinks are force-pushed unsigned and the PR body says so.
+
+## Caller example
+
+```yaml
+name: upstream-sync
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    concurrency: upstream-sync-v0.40.x
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      - uses: crypto-org-chain/ethermint/.github/actions/upstream-sync@<sha>
+        with:
+          token: ${{ steps.app.outputs.token }}
+          upstream: cometbft/cometbft
+          series: v0.40
+          base: v0.40.x
+          dry-run: ${{ inputs.dry-run || 'false' }}
+```
+
+Run `bash .github/actions/upstream-sync/test.sh` to test the script locally; it needs only git, jq and go.
