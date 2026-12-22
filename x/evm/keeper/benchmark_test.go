@@ -114,7 +114,7 @@ func benchmarkEthereumTx(b *testing.B, suite *KeeperBenchmarkTestSuite, msg *typ
 		ctx, _ := suite.Ctx.CacheContext()
 
 		fees := sdk.Coins{sdk.NewCoin(suite.EvmDenom(), sdkmath.NewIntFromBigInt(msg.GetFee()))}
-		err = evmkeeper.DeductFees(suite.App.BankKeeper, ctx, suite.App.AccountKeeper.GetAccount(ctx, msg.GetFrom()), fees)
+		err = evmkeeper.DeductFees(suite.App.BankKeeper, ctx, msg.GetFrom(), fees)
 		require.NoError(b, err)
 
 		rsp, err := suite.App.EvmKeeper.EthereumTx(ctx, msg)

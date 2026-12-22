@@ -6,6 +6,7 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
@@ -304,6 +305,7 @@ func (suite *UtilsTestSuite) TestVerifyFeeAndDeductTxCostsFromUserBalance() {
 		accessList       *ethtypes.AccessList
 		expectPassVerify bool
 		expectPassDeduct bool
+		expDeductErr     error
 		enableFeemarket  bool
 		from             string
 		malleate         func()
@@ -426,6 +428,7 @@ func (suite *UtilsTestSuite) TestVerifyFeeAndDeductTxCostsFromUserBalance() {
 			accessList:       &ethtypes.AccessList{},
 			expectPassVerify: true,
 			expectPassDeduct: false,
+			expDeductErr:     errortypes.ErrUnknownAddress,
 			from:             "abcdef",
 		},
 		{
@@ -541,6 +544,9 @@ func (suite *UtilsTestSuite) TestVerifyFeeAndDeductTxCostsFromUserBalance() {
 				suite.Require().NoError(err, "valid test %d failed - '%s'", i, tc.name)
 			} else {
 				suite.Require().Error(err, "invalid test %d passed - '%s'", i, tc.name)
+				if tc.expDeductErr != nil {
+					suite.Require().ErrorIs(err, tc.expDeductErr)
+				}
 			}
 		})
 	}
