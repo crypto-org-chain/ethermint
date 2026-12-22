@@ -367,10 +367,10 @@ func (k Keeper) historyContractDeployed(ctx sdk.Context) bool {
 	return acct != nil && acct.IsContract()
 }
 
-// historySlot returns the EIP-2935 contract slot that holds the hash of height. window is the
-// HistoryServeWindow param; zero means the default, so a stored zero cannot divide by zero.
+// historySlot returns the EIP-2935 contract slot that holds the hash of height.
+// window is the HistoryServeWindow param; zero means the default, so it never divides by zero.
 func historySlot(height, window uint64) common.Hash {
-	window = types.Params{HistoryServeWindow: window}.EffectiveHistoryServeWindow()
+	window = types.EffectiveHistoryServeWindow(window)
 	var slot common.Hash
 	binary.BigEndian.PutUint64(slot[24:], height%window)
 	return slot
@@ -409,8 +409,8 @@ func (k Keeper) ProcessParentBlockHash(ctx sdk.Context) {
 
 // GetHistoryContractHash reads the hash of height from the EIP-2935 contract only, without the legacy store fallback.
 // The latest block's hash reaches the contract only when the next block's BeginBlock runs.
-// The contract is a ring of window slots (the HistoryServeWindow param, zero for the default), so height
-// must be within that window of the current block.
+// The contract is a ring of window slots, so height must be within that window of the current block.
+// window is the HistoryServeWindow param; zero means the default.
 func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height, window uint64) (common.Hash, bool) {
 	if !k.historyContractDeployed(ctx) {
 		return common.Hash{}, false
@@ -421,6 +421,7 @@ func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height, window uint64) (
 
 // GetHeaderHash returns the hash of height from the legacy store, which holds the latest block's hash until
 // the next block starts, falling back to the EIP-2935 contract of window slots.
+// window is the HistoryServeWindow param; zero means the default.
 func (k Keeper) GetHeaderHash(ctx sdk.Context, height, window uint64) common.Hash {
 	if hash := ctx.KVStore(k.storeKey).Get(types.GetHeaderHashKey(height)); len(hash) > 0 {
 		return common.BytesToHash(hash)
