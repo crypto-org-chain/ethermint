@@ -213,30 +213,34 @@ func (db *blockingGetDB) Close() error {
 func TestKVIndexerClose(t *testing.T) {
 	calls := []struct {
 		name string
-		call func(idxer *indexer.KVIndexer) error
+		// Only the getters read through DB.Get, so only they can be held while Close is pending.
+		holdable bool
+		call     func(idxer *indexer.KVIndexer) error
 	}{
-		{"IndexBlock", func(idxer *indexer.KVIndexer) error {
+		{"IndexBlock", false, func(idxer *indexer.KVIndexer) error {
 			return idxer.IndexBlock(&tmtypes.Block{}, nil)
 		}},
-		{"LastIndexedBlock", func(idxer *indexer.KVIndexer) error {
+		{"LastIndexedBlock", false, func(idxer *indexer.KVIndexer) error {
 			_, err := idxer.LastIndexedBlock()
 			return err
 		}},
-		{"FirstIndexedBlock", func(idxer *indexer.KVIndexer) error {
+		{"FirstIndexedBlock", false, func(idxer *indexer.KVIndexer) error {
 			_, err := idxer.FirstIndexedBlock()
 			return err
 		}},
-		{"GetByTxHash", func(idxer *indexer.KVIndexer) error {
+		{"GetByTxHash", true, func(idxer *indexer.KVIndexer) error {
 			_, err := idxer.GetByTxHash(common.Hash{})
 			return err
 		}},
-		{"GetByBlockAndIndex", func(idxer *indexer.KVIndexer) error {
+		{"GetByBlockAndIndex", true, func(idxer *indexer.KVIndexer) error {
 			_, err := idxer.GetByBlockAndIndex(1, 0)
 			return err
 		}},
 	}
-	// Only the getters read through DB.Get, so only they can be held while Close is pending.
-	for _, tc := range calls[3:] {
+	for _, tc := range calls {
+		if !tc.holdable {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			db := &blockingGetDB{
 				MemDB:   dbm.NewMemDB(),

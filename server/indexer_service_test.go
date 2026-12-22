@@ -10,6 +10,7 @@ import (
 	"time"
 
 	abci "github.com/cometbft/cometbft/abci/types"
+	"github.com/cometbft/cometbft/libs/service"
 	rpcclient "github.com/cometbft/cometbft/rpc/client"
 	ctypes "github.com/cometbft/cometbft/rpc/core/types"
 	tmtypes "github.com/cometbft/cometbft/types"
@@ -190,6 +191,8 @@ func (s *IndexerServiceTestSuite) TestStartError() {
 			svc := NewEVMIndexerService(&recordingIndexer{}, client, false)
 			s.Require().ErrorIs(svc.Start(), boom)
 			s.Require().False(svc.IsRunning())
+			// OnStop waits for the indexing loop, which never started.
+			s.Require().ErrorIs(svc.Stop(), service.ErrNotStarted)
 		})
 	}
 }

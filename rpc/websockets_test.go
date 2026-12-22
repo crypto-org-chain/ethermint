@@ -16,6 +16,7 @@ import (
 
 	"cosmossdk.io/log/v2"
 	coretypes "github.com/cometbft/cometbft/rpc/core/types"
+	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/gorilla/websocket"
@@ -25,6 +26,7 @@ import (
 	rpcfilters "github.com/evmos/ethermint/rpc/namespaces/ethereum/eth/filters"
 	"github.com/evmos/ethermint/rpc/stream"
 	"github.com/evmos/ethermint/rpc/types"
+	"github.com/evmos/ethermint/server/config"
 )
 
 func TestIsOriginAllowed(t *testing.T) {
@@ -685,21 +687,12 @@ func TestBigID(t *testing.T) {
 	}
 }
 
-// newTestServer starts from the production connection settings.
 func newTestServer(events *stream.RPCStream) *websocketsServer {
-	return &websocketsServer{
-		api: &pubSubAPI{
-			events:        events,
-			logger:        log.NewNopLogger(),
-			cancelContext: context.Background(),
-		},
-		logger:           log.NewNopLogger(),
-		proxy:            newProxyClient(0),
-		writeTimeout:     wsWriteTimeout,
-		pingInterval:     wsPingInterval,
-		wsOriginAllowAll: true,
-		allowedAPIs:      buildAllowedAPIs([]string{"eth"}),
-	}
+	cfg := config.DefaultConfig()
+	cfg.JSONRPC.API = []string{"eth"}
+	s := NewWebsocketsServer(context.Background(), client.Context{}, log.NewNopLogger(), events, cfg).(*websocketsServer)
+	s.wsOriginAllowAll = true
+	return s
 }
 
 func wsURL(srv *httptest.Server) string {

@@ -267,7 +267,8 @@ func TestTCPGetResponse(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		require.LessOrEqual(t, newConns.Load(), int64(workers))
+		// A dial still in flight when an idle conn frees up completes anyway, so allow slack over one conn per worker.
+		require.LessOrEqual(t, newConns.Load(), int64(4*workers))
 	})
 }
 

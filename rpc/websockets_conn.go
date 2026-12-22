@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"golang.org/x/net/netutil"
 )
 
 const (
@@ -38,18 +37,6 @@ const (
 	wsProxyDialTimeout     = 30 * time.Second
 	wsProxyIdleConnTimeout = 90 * time.Second
 )
-
-// Listen opens a TCP listener that holds at most maxOpenConns connections at once; zero or less means no limit.
-func Listen(addr string, maxOpenConns int) (net.Listener, error) {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	if maxOpenConns > 0 {
-		ln = netutil.LimitListener(ln, maxOpenConns)
-	}
-	return ln, nil
-}
 
 func (s *websocketsServer) pingLoop(wsConn *wsConn, done <-chan struct{}) {
 	ticker := time.NewTicker(s.pingInterval)
