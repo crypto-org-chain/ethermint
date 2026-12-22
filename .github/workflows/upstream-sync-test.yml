@@ -1,0 +1,29 @@
+name: upstream-sync-test
+on:
+  pull_request:
+    paths:
+      - ".github/actions/upstream-sync/**"
+      - ".github/workflows/upstream-sync-test.yml"
+  push:
+    branches:
+      - develop
+    paths:
+      - ".github/actions/upstream-sync/**"
+      - ".github/workflows/upstream-sync-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: shellcheck
+        run: shellcheck -x .github/actions/upstream-sync/upstream-sync.sh .github/actions/upstream-sync/test.sh
+      - name: test
+        run: bash .github/actions/upstream-sync/test.sh
