@@ -112,7 +112,8 @@ jobs:
       - uses: cachix/cachix-action@v18
         with:
           name: crypto-ethermint
-          signingKey: "${{ secrets.CACHIX_SIGNING_KEY }}"
+          # Dependabot PRs run unreviewed dependency code in this job, so they do not get the key.
+          signingKey: "${{ github.event.pull_request.user.login != 'dependabot[bot]' && secrets.CACHIX_SIGNING_KEY || '' }}"
         if: env.GIT_DIFF
       - name: Run integration tests
         run: make run-integration-tests

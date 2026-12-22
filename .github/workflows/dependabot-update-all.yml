@@ -49,13 +49,18 @@ jobs:
           nix_path: nixpkgs=channel:nixos-26.11
           extra_nix_config: |
             access-tokens = github.com=${{ github.token }}
-      # From Dependabot's commit message, not the PR title, which a writer can edit. No -u, so other
-      # modules rise only to the minimums the PR's dependencies require.
+      # Names from Dependabot's commit message, not the PR title, which a writer can edit. Versions from the
+      # PR's go.mod, since that message can list stale ones for grouped updates. No -u, so other modules
+      # rise only to the minimums the PR's dependencies require.
       - name: Update Go modules
         env:
           DEPENDENCIES_JSON: ${{ steps.meta.outputs.updated-dependencies-json }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          mods=$(jq -r '.[] | "\(.dependencyName)@v\(.newVersion | ltrimstr("v"))"' <<< "$DEPENDENCIES_JSON")
+          git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+          git show "$HEAD_SHA:go.mod" > "$RUNNER_TEMP/pr.go.mod"
+          pr_mod=$(go mod edit -json "$RUNNER_TEMP/pr.go.mod")
+          mods=$(jq -r --argjson pr "$pr_mod" '.[].dependencyName as $n | first($pr.Require[] | select(.Path == $n) | "\($n)@\(.Version)") // error("\($n) is not in the PR go.mod")' <<< "$DEPENDENCIES_JSON")
           [ -n "$mods" ] || { echo "no updated dependencies" >&2; exit 1; }
           while IFS= read -r mod; do
             if ! [[ "$mod" =~ ^[A-Za-z0-9][A-Za-z0-9./_~-]*@v[0-9A-Za-z.+-]+$ ]]; then
@@ -64,7 +69,11 @@ jobs:
             fi
           done <<< "$mods"
           mapfile -t mods <<< "$mods"
-          go get "${mods[@]}"
+          go get "${mods[@]}" 2>&1 | tee "$RUNNER_TEMP/go-get.log"
+          if grep '^go: downgraded ' "$RUNNER_TEMP/go-get.log"; then
+            echo "the update would downgrade a module" >&2
+            exit 1
+          fi
           go mod tidy
       - name: Update gomod2nix.toml
         run: nix run -f ./nix gomod2nix
@@ -77,6 +86,7 @@ jobs:
           private-key: "${{ secrets.APP_PRIVATE_KEY }}"
           permission-contents: write
       # An API commit is signed by GitHub, as develop's rules require; it fails if anyone pushed after Dependabot.
+      # [dependabot skip] lets Dependabot force-push over this commit, so it keeps rebasing the PR.
       - name: Commit changes
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -107,7 +117,7 @@ jobs:
             --arg repo "$GITHUB_REPOSITORY" \
             --arg branch "$GITHUB_HEAD_REF" \
             --arg head "$HEAD_SHA" \
-            --arg msg "$PR_TITLE, go mod tidy and gomod2nix" \
+            --arg msg "$PR_TITLE, go mod tidy and gomod2nix [dependabot skip]" \
             --slurpfile additions "$tmp/additions.jsonl" \
             --slurpfile deletions "$tmp/deletions.jsonl" \
             '{
