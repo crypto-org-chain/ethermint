@@ -121,7 +121,7 @@ func (k *Keeper) DeductTxCostsFromUserBalance(
 	fees sdk.Coins,
 	from common.Address,
 ) error {
-	// HasAccount reads less than a full decode; gas used is unchanged because the eth ante runs on an infinite, zero-cost gas meter.
+	// HasAccount, not a full read, keeps gas unchanged only because the eth ante charges no KV gas.
 	if !k.accountKeeper.HasAccount(ctx, from.Bytes()) {
 		return errorsmod.Wrapf(errortypes.ErrUnknownAddress, "account not found for sender %s", from)
 	}
