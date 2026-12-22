@@ -714,13 +714,17 @@ func (suite *StateTransitionTestSuite) TestContractDeployment() {
 
 func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
 	const gasCap = 25_000_000
+	type callResult struct {
+		ret     []byte
+		gasUsed uint64
+	}
 	testCases := []struct {
 		name string
-		call func(contract common.Address, data []byte) any
+		call func(contract common.Address, data []byte) callResult
 	}{
 		{
 			name: "eth_call",
-			call: func(contract common.Address, data []byte) any {
+			call: func(contract common.Address, data []byte) callResult {
 				args, err := json.Marshal(&types.TransactionArgs{To: &contract, Data: (*hexutil.Bytes)(&data)})
 				suite.Require().NoError(err)
 				res, err := suite.EvmQueryClient.EthCall(suite.Ctx, &types.EthCallRequest{
@@ -730,12 +734,12 @@ func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
 				})
 				suite.Require().NoError(err)
 				suite.Require().Empty(res.VmError)
-				return []any{res.Ret, res.GasUsed}
+				return callResult{res.Ret, res.GasUsed}
 			},
 		},
 		{
 			name: "eth_simulateV1",
-			call: func(contract common.Address, data []byte) any {
+			call: func(contract common.Address, data []byte) callResult {
 				callJSON, err := json.Marshal(&types.TransactionArgs{To: &contract, Data: (*hexutil.Bytes)(&data)})
 				suite.Require().NoError(err)
 				bz, err := json.Marshal(&rpctypes.SimulateV1Args{
@@ -755,7 +759,15 @@ func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
 					ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
 				})
 				suite.Require().NoError(err)
-				return res.Result
+				var blocks []struct {
+					Calls []rpctypes.SimCallResult `json:"calls"`
+				}
+				suite.Require().NoError(json.Unmarshal(res.Result, &blocks))
+				suite.Require().Len(blocks, 1)
+				suite.Require().Len(blocks[0].Calls, 1)
+				call := blocks[0].Calls[0]
+				suite.Require().Equal(ethtypes.ReceiptStatusSuccessful, uint64(call.Status))
+				return callResult{call.ReturnValue, uint64(call.GasUsed)}
 			},
 		},
 	}
@@ -772,6 +784,7 @@ func (suite *StateTransitionTestSuite) TestJumpDestAnalysisSharedAcrossCalls() {
 			data, err := types.ERC20Contract.ABI.Pack("balanceOf", suite.Address)
 			suite.Require().NoError(err)
 			cold := tc.call(contract, data)
+			suite.Require().Equal(common.LeftPadBytes(big.NewInt(1000).Bytes(), 32), cold.ret)
 			_, cached = cache.Load(codeHash)
 			suite.Require().True(cached, "a call must leave its jumpdest analysis for later EVMs")
 

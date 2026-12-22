@@ -93,7 +93,7 @@ type Keeper struct {
 	// queryMaxGasLimit max amount of gas allowed during a single tx execution, 0 means no limit
 	queryMaxGasLimit uint64
 
-	// jumpDests shares jump-destination analysis across EVMs; sound only while code is stored under its keccak hash and analysis costs no gas.
+	// jumpDests is shared across EVMs; safe because code is stored under its keccak hash and analysis charges no gas.
 	jumpDests vm.JumpDestCache
 }
 
