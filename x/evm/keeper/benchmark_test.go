@@ -162,6 +162,7 @@ func BenchmarkTokenMint(b *testing.B) {
 func BenchmarkMessageCall(b *testing.B) {
 	suite, contract := setupTestMessageCall(b)
 
+	// 5000 iterations fit in params.MaxTxGas, the EIP-7825 per-tx cap.
 	input, err := types.TestMessageCall.ABI.Pack("benchmarkMessageCall", big.NewInt(5000))
 	require.NoError(b, err)
 	nonce := suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address)
