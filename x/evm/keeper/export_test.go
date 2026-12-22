@@ -24,6 +24,9 @@ func (k *Keeper) SetTraceTimeoutCapForTest(timeout time.Duration) {
 	k.traceCaps.timeout = timeout
 }
 
+// MaxTraceTimeoutForTest and MaxTraceLimitForTest expose the trace caps NewKeeper sets.
+const MaxTraceTimeoutForTest, MaxTraceLimitForTest = maxTraceTimeout, maxTraceLimit
+
 // TraceCapsForTest returns the trace timeout and StructLogger output caps.
 func (k Keeper) TraceCapsForTest() (time.Duration, int32) {
 	return k.traceCaps.timeout, k.traceCaps.limit

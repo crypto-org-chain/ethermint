@@ -940,8 +940,8 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceCall_TimeoutAbortsEVM() {
 func (suite *GRPCServerTestSuiteSuite) TestNewKeeper_TraceCaps() {
 	suite.SetupTest()
 	timeout, limit := suite.App.EvmKeeper.TraceCapsForTest()
-	suite.Require().Equal(30*time.Second, timeout)
-	suite.Require().Equal(int32(256<<20), limit)
+	suite.Require().Equal(keeper.MaxTraceTimeoutForTest, timeout)
+	suite.Require().Equal(keeper.MaxTraceLimitForTest, limit)
 }
 
 func (suite *GRPCServerTestSuiteSuite) TestTraceCall_Caps() {
