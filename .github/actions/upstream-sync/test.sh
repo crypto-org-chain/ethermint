@@ -575,6 +575,19 @@ t_pin_bump_up_to_date_when_required_is_synced() {
   assert_eq "$(git -C "$C" rev-parse --abbrev-ref HEAD)" main "no branch is made"
 }
 
+t_pin_bump_publishes_signed_commit_without_bot_coauthor() {
+  pin_world behind v1.17.9
+  git init -q --bare "$F"
+  git -C "$C" remote add origin "$F"
+  git -C "$C" push -q origin main
+  run_pin DRY_RUN=false
+  assert_rc 0
+  assert_out "result: opened"
+  local body
+  body=$(git --git-dir "$F" log -1 --format=%B "refs/heads/pin-bump/go-ethereum/v1.17.10")
+  case $body in *Co-authored-by*) fail "pin-bump commit credits a co-author: $body" ;; esac
+}
+
 t_pin_bump_fails_when_fork_shares_no_history() {
   pin_world ancestor v1.17.9
   git -C "$FW" checkout -q --orphan unrelated
@@ -646,6 +659,7 @@ t_api_safety_flags_exec_bit_and_symlink() {
   git -C "$U" commit -q -m "symlink"
   git -C "$U" rm -q a.txt
   git -C "$U" commit -q -m "delete"
+  git -C "$U" commit -q --allow-empty -m "empty"
   (cd "$U" && bash "$SCRIPT" unsafe-modes "$base" HEAD) >"$OUT" 2>&1
   assert_eq "$(wc -l <"$OUT" | tr -d ' ')" 2 "number of unsafe changes"
   assert_out $'run.sh\t000000\t100755'

@@ -190,6 +190,7 @@ unsafe_modes() { # base head
   commits=$(git rev-list --reverse "$1..$2")
   for c in $commits; do
     changes=$(raw_changes "$c")
+    [ -n "$changes" ] || continue
     while IFS=$'\t' read -r status om nm path; do
       case $om:$nm in
         100644:100644 | 100644:000000 | 000000:100644) ;;
@@ -218,7 +219,6 @@ replay_commit() { # commit expected-head-oid branch
   : >"$WORK/adds.jsonl"
   : >"$WORK/dels.jsonl"
   while IFS=$'\t' read -r status om nm path; do
-    [ -n "$status" ] || continue
     if [ "$status" = D ]; then
       jq -cn --arg p "$path" '{path: $p}' >>"$WORK/dels.jsonl"
     else
@@ -229,7 +229,8 @@ replay_commit() { # commit expected-head-oid branch
   headline=$(git log -1 --format=%s "$c")
   author=$(git log -1 --format='%an <%ae>' "$c")
   body=$(git log -1 --format=%b "$c")
-  body+=$'\n\n'"Co-authored-by: $author"
+  # Credit the upstream author on cherry-picks; GitHub records the app as the author of every replayed commit.
+  case $body in *"(cherry picked from commit "*) body+=$'\n\n'"Co-authored-by: $author" ;; esac
   jq -n --arg q "$CREATE_COMMIT_MUTATION" --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" \
     --arg headline "$headline" --arg body "$body" --arg oid "$expected" \
     --slurpfile adds "$WORK/adds.jsonl" --slurpfile dels "$WORK/dels.jsonl" \
