@@ -579,10 +579,7 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 				}
 				rsp, err := k.ApplyMessageWithConfig(ctx.WithContext(replayCtx), msg, cfg, true)
 				if errors.Is(err, types.ErrExecutionAborted) {
-					if errors.Is(replayCtx.Err(), context.DeadlineExceeded) {
-						return nil, status.Error(codes.DeadlineExceeded, "execution timeout")
-					}
-					return nil, err
+					return nil, traceAbortError(replayCtx, err)
 				}
 				if err != nil {
 					k.Logger(ctx).Error("trace: predecessor replay failed, trace state may be incomplete",
@@ -854,10 +851,7 @@ func (k *Keeper) prepareTrace(
 	cfg.DebugTrace = true
 	res, err := k.ApplyMessageWithConfig(ctx.WithContext(deadlineCtx), msg, cfg, commitMessage)
 	if err != nil {
-		if errors.Is(err, types.ErrExecutionAborted) && errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
-			return nil, 0, status.Error(codes.DeadlineExceeded, "execution timeout")
-		}
-		return nil, 0, status.Error(codes.Internal, err.Error())
+		return nil, 0, traceAbortError(deadlineCtx, err)
 	}
 
 	var result interface{}
@@ -867,6 +861,14 @@ func (k *Keeper) prepareTrace(
 	}
 
 	return &result, txConfig.LogIndex + uint(len(res.Logs)), nil
+}
+
+// traceAbortError reports a run aborted by deadlineCtx's timeout as DeadlineExceeded, and any other error as Internal.
+func traceAbortError(deadlineCtx context.Context, err error) error {
+	if errors.Is(err, types.ErrExecutionAborted) && errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
+		return status.Error(codes.DeadlineExceeded, "execution timeout")
+	}
+	return status.Error(codes.Internal, err.Error())
 }
 
 func (c traceCaps) parseTimeout(requested string) (time.Duration, error) {

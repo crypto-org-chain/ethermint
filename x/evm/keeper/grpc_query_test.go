@@ -992,7 +992,7 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceTx_Predecessors() {
 				rsp, err := suite.EvmQueryClient.TraceTx(suite.Ctx, &types.QueryTraceTxRequest{
 					Msg:          txMsg,
 					Predecessors: []*types.MsgEthereumTx{predecessor},
-					TraceConfig:  &types.TraceConfig{Tracer: tc.tracer, Timeout: "200ms", TraceReplay: true},
+					TraceConfig:  &types.TraceConfig{Tracer: tc.tracer, Timeout: "200ms"},
 				})
 				resCh <- traceResult{rsp, err}
 			}()
