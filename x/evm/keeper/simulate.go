@@ -678,7 +678,7 @@ func (sim *Simulator) makeHeaders(blocks []rpctypes.SimBlock) ([]*ethtypes.Heade
 // then falls back to the keeper's historical block hashes.
 // The base block hash is handled specially: keeperGetHash's range check excludes
 // num64 >= upper (upper = ctx.BlockHeight() = base block), so we call GetHeaderHash
-// directly, which reads from the store (populated by BeginBlock's SetHeaderHash).
+// directly, which reads from the store (populated by EndBlock's SetHeaderHash).
 func (sim *Simulator) getHashFn(ctx sdk.Context, prevHeaders []*ethtypes.Header) vm.GetHashFunc {
 	keeperGetHash := sim.keeper.GetHashFn(ctx, sim.keeper.GetParams(ctx).HeaderHashNum)
 	baseNum := sim.base.Number.Uint64()
