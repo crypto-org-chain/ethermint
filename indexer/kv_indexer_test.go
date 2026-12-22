@@ -2,7 +2,9 @@ package indexer_test
 
 import (
 	"math/big"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	tmlog "cosmossdk.io/log/v2"
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -178,6 +180,78 @@ func TestKVIndexer(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, res1, res2)
 			}
+		})
+	}
+}
+
+type blockingGetDB struct {
+	*dbm.MemDB
+	inGet        chan struct{}
+	release      chan struct{}
+	getsInFlight atomic.Int32
+	// Set when the DB is closed while a read is still using it.
+	closedDuringGet atomic.Bool
+}
+
+func (db *blockingGetDB) Get(key []byte) ([]byte, error) {
+	db.getsInFlight.Add(1)
+	defer db.getsInFlight.Add(-1)
+	db.inGet <- struct{}{}
+	<-db.release
+	return db.MemDB.Get(key)
+}
+
+func (db *blockingGetDB) Close() error {
+	if db.getsInFlight.Load() > 0 {
+		db.closedDuringGet.Store(true)
+	}
+	return db.MemDB.Close()
+}
+
+func TestKVIndexerClose(t *testing.T) {
+	testCases := []struct {
+		name string
+		call func(idxer *indexer.KVIndexer) error
+	}{
+		{"GetByTxHash", func(idxer *indexer.KVIndexer) error {
+			_, err := idxer.GetByTxHash(common.Hash{})
+			return err
+		}},
+		{"GetByBlockAndIndex", func(idxer *indexer.KVIndexer) error {
+			_, err := idxer.GetByBlockAndIndex(1, 0)
+			return err
+		}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &blockingGetDB{
+				MemDB:   dbm.NewMemDB(),
+				inGet:   make(chan struct{}, 1),
+				release: make(chan struct{}),
+			}
+			idxer := indexer.NewKVIndexer(db, tmlog.NewNopLogger(), client.Context{})
+
+			readDone := make(chan error, 1)
+			go func() { readDone <- tc.call(idxer) }()
+			<-db.inGet
+
+			closeDone := make(chan error, 1)
+			go func() { closeDone <- idxer.Close() }()
+			require.Never(t, func() bool { return len(closeDone) > 0 }, 100*time.Millisecond, 10*time.Millisecond,
+				"Close returned while a read was in flight")
+
+			close(db.release)
+			require.Error(t, <-readDone, "the empty DB has no such tx")
+			require.NoError(t, <-closeDone)
+			require.False(t, db.closedDuringGet.Load(), "the DB was closed under an in-flight read")
+
+			require.ErrorIs(t, tc.call(idxer), indexer.ErrClosed)
+			_, err := idxer.LastIndexedBlock()
+			require.ErrorIs(t, err, indexer.ErrClosed)
+			_, err = idxer.FirstIndexedBlock()
+			require.ErrorIs(t, err, indexer.ErrClosed)
+			require.ErrorIs(t, idxer.IndexBlock(&tmtypes.Block{}, nil), indexer.ErrClosed)
+			require.NoError(t, idxer.Close(), "a second Close is a no-op")
 		})
 	}
 }

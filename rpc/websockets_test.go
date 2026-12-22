@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -785,14 +784,19 @@ func TestServeHTTP_ReadLimit(t *testing.T) {
 }
 
 func TestServeHTTP_StalledSubscriberIsDropped(t *testing.T) {
+	const clients = 4
 	events := stream.NewRPCStreams(nil, log.NewNopLogger(), nil, nil)
 	s := newTestPubSubServer(events)
 	s.writeTimeout = 200 * time.Millisecond
-	srv := httptest.NewServer(s)
+	var serving atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serving.Add(1)
+		defer serving.Add(-1)
+		s.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 
-	baseline := runtime.NumGoroutine()
-	for range 4 {
+	for range clients {
 		conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = conn.Close() })
@@ -801,18 +805,17 @@ func TestServeHTTP_StalledSubscriberIsDropped(t *testing.T) {
 		var res SubscriptionResponseJSON
 		require.NoError(t, conn.ReadJSON(&res))
 	}
-	require.Greater(t, runtime.NumGoroutine(), baseline)
+	require.EqualValues(t, clients, serving.Load())
 
 	// The clients never read again: keep publishing until their socket buffers fill and the writes time out.
-	// Polled here rather than in require.Eventually, whose condition goroutine would count against the baseline.
-	deadline := time.Now().Add(20 * time.Second)
-	for next := int64(0); runtime.NumGoroutine() > baseline; {
-		require.True(t, time.Now().Before(deadline), "goroutines of clients that stopped reading were not released")
+	var next int64
+	require.Eventually(t, func() bool {
 		for range 4096 {
 			next++
 			events.ListenPendingTx(common.BigToHash(big.NewInt(next)))
 		}
-	}
+		return serving.Load() == 0
+	}, 20*time.Second, 20*time.Millisecond, "connections of clients that stopped reading were not dropped")
 }
 
 func TestServeHTTP_PingPong(t *testing.T) {

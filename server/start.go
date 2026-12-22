@@ -246,7 +246,7 @@ which accepts a path for the resulting pprof file.
 	cmd.Flags().Int(srvflags.JSONRPCBatchResponseMaxSize, config.DefaultBatchResponseMaxSize, "Maximum size of server response")
 	cmd.Flags().Int32(srvflags.JSONRPCLogsCap, config.DefaultLogsCap, "Sets the max number of results can be returned from single `eth_getLogs` query")
 	cmd.Flags().Int32(srvflags.JSONRPCBlockRangeCap, config.DefaultBlockRangeCap, "Sets the max block range allowed for `eth_getLogs` query")
-	cmd.Flags().Int(srvflags.JSONRPCMaxOpenConnections, config.DefaultMaxOpenConnections, "Sets the maximum number of simultaneous connections for the server listener") //nolint:lll
+	cmd.Flags().Int(srvflags.JSONRPCMaxOpenConnections, config.DefaultMaxOpenConnections, "Sets the maximum number of simultaneous connections for each of the HTTP and websocket server listeners") //nolint:lll
 	cmd.Flags().Bool(srvflags.JSONRPCEnableIndexer, false, "Enable the custom tx indexer for json-rpc")
 	cmd.Flags().Bool(srvflags.JSONRPCAllowIndexerGap, true, "Allow block gap for the custom tx indexer for json-rpc")
 	cmd.Flags().Bool(srvflags.JSONRPCRestrictUserInput, false, "Restrict some user input to the JSON-RPC debug apis, must be set to true if serving debug namespace to the public") //nolint:lll
@@ -454,21 +454,22 @@ func startInProcess(svrCtx *server.Context, clientCtx client.Context, opts Start
 		}
 
 		idxLogger := logger.With("indexer", "evm")
-		idxer = indexer.NewKVIndexer(idxDB, idxLogger, clientCtx)
+		kvIndexer := indexer.NewKVIndexer(idxDB, idxLogger, clientCtx)
+		idxer = kvIndexer
 		indexerService := NewEVMIndexerService(idxer, clientCtx.Client.(rpcclient.Client), config.JSONRPC.AllowIndexerGap)
 		indexerService.SetLogger(servercmtlog.CometLoggerWrapper{Logger: idxLogger})
 		if err := indexerService.Start(); err != nil {
-			_ = idxDB.Close()
+			_ = kvIndexer.Close()
 			return fmt.Errorf("failed to start evm indexer service: %w", err)
 		}
-		// Runs after g.Wait, so the JSON-RPC servers reading the indexer are already shut down,
-		// and before the CometBFT node stops, whose event bus the service unsubscribes from.
+		// Runs before the CometBFT node stops, whose event bus the service unsubscribes from. JSON-RPC
+		// handlers may still be running past their server's shutdown timeout; Close waits for their reads.
 		defer func() {
 			if err := indexerService.Stop(); err != nil {
 				logger.Error("failed to stop evm indexer service", "error", err.Error())
 			}
 			indexerService.Wait()
-			if err := idxDB.Close(); err != nil {
+			if err := kvIndexer.Close(); err != nil {
 				logger.Error("failed to close evm indexer DB", "error", err.Error())
 			}
 		}()

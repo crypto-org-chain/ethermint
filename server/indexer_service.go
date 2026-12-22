@@ -127,7 +127,7 @@ func (eis *EVMIndexerService) OnStop() {
 	eis.cancel()
 }
 
-// Wait blocks until the started service has stopped and no longer writes to the indexer.
+// Wait blocks until the service has stopped and no longer writes to the indexer; call it only after Start succeeded.
 func (eis *EVMIndexerService) Wait() {
 	<-eis.done
 }

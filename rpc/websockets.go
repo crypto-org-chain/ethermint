@@ -77,7 +77,8 @@ const (
 	wsWriteTimeout = 10 * time.Second
 	wsPingInterval = 30 * time.Second
 	// wsProxyMaxIdleConns stays small: idle forwarding conns count against the HTTP max-open-connections.
-	wsProxyMaxIdleConns = 16
+	wsProxyMaxIdleConns  = 16
+	wsProxyTimeoutMargin = time.Second
 )
 
 type WebsocketsServer interface {
@@ -235,27 +236,27 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(wsReadLimit)
 
-	wsConn := &wsConn{
+	wc := &wsConn{
 		mux:          new(sync.Mutex),
 		conn:         conn,
 		writeTimeout: s.writeTimeout,
 	}
 	if s.pingInterval <= 0 {
-		s.readLoop(wsConn)
+		s.readLoop(wc)
 		return
 	}
 
 	// A pong is due before the next ping, so a peer that stops answering is dropped.
-	wsConn.readTimeout = 2 * s.pingInterval
+	wc.readTimeout = 2 * s.pingInterval
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(wsConn.readTimeout))
+		return conn.SetReadDeadline(time.Now().Add(wc.readTimeout))
 	})
 	done := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Go(func() { s.pingLoop(wsConn, done) })
+	wg.Go(func() { s.pingLoop(wc, done) })
 	defer wg.Wait()
 	defer close(done)
-	s.readLoop(wsConn)
+	s.readLoop(wc)
 }
 
 func (s *websocketsServer) pingLoop(wsConn *wsConn, done <-chan struct{}) {
@@ -267,6 +268,7 @@ func (s *websocketsServer) pingLoop(wsConn *wsConn, done <-chan struct{}) {
 			return
 		case <-ticker.C:
 			if err := wsConn.WritePing(); err != nil {
+				_ = wsConn.Close()
 				return
 			}
 		}
@@ -329,7 +331,12 @@ func (w *wsConn) WriteJSON(v interface{}) error {
 	if err := w.conn.SetWriteDeadline(w.deadline(w.writeTimeout)); err != nil {
 		return err
 	}
-	return w.conn.WriteJSON(v)
+	if err := w.conn.WriteJSON(v); err != nil {
+		// gorilla keeps failing every later write, so drop the peer instead of serving it blind.
+		_ = w.Close()
+		return err
+	}
+	return nil
 }
 
 // WritePing needs no lock: gorilla allows WriteControl concurrently with other writes.
@@ -344,10 +351,8 @@ func (w *wsConn) deadline(timeout time.Duration) time.Time {
 	return time.Now().Add(timeout)
 }
 
+// Close needs no lock: gorilla allows Close concurrently with writes, and it unblocks a stuck writer.
 func (w *wsConn) Close() error {
-	w.mux.Lock()
-	defer w.mux.Unlock()
-
 	return w.conn.Close()
 }
 
@@ -718,6 +723,10 @@ func newProxyClient(timeout time.Duration) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	tr.MaxIdleConnsPerHost = wsProxyMaxIdleConns
+	if timeout > 0 {
+		// Outlast the server's own deadline, so its last-moment reply (such as a sync tx's hash) still arrives.
+		timeout += wsProxyTimeoutMargin
+	}
 	return &http.Client{Transport: tr, Timeout: timeout}
 }
 

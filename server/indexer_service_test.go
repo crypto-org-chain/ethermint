@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,22 +19,34 @@ import (
 
 type fakeIndexerClient struct {
 	rpcclient.Client
-	headers      chan ctypes.ResultEvent
-	blockErr     error
-	unsubscribed atomic.Bool
+	headers        chan ctypes.ResultEvent
+	statusErr      error
+	subscribeErr   error
+	blockErr       error
+	unsubscribed   bool
+	unsubscribeErr error
 }
 
 func (c *fakeIndexerClient) Status(context.Context) (*ctypes.ResultStatus, error) {
+	if c.statusErr != nil {
+		return nil, c.statusErr
+	}
 	return &ctypes.ResultStatus{SyncInfo: ctypes.SyncInfo{LatestBlockHeight: 1}}, nil
 }
 
 func (c *fakeIndexerClient) Subscribe(context.Context, string, string, ...int) (<-chan ctypes.ResultEvent, error) {
-	return c.headers, nil
+	return c.headers, c.subscribeErr
 }
 
-func (c *fakeIndexerClient) UnsubscribeAll(context.Context, string) error {
-	c.unsubscribed.Store(true)
-	return nil
+// Like the CometBFT event bus, a header published before the unsubscribe blocks it until someone reads it.
+func (c *fakeIndexerClient) UnsubscribeAll(ctx context.Context, _ string) error {
+	c.unsubscribed = true
+	select {
+	case c.headers <- newHeader(1):
+	case <-ctx.Done():
+		c.unsubscribeErr = ctx.Err()
+	}
+	return c.unsubscribeErr
 }
 
 func (c *fakeIndexerClient) Block(_ context.Context, h *int64) (*ctypes.ResultBlock, error) {
@@ -96,7 +107,7 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 			s.Require().NoError(svc.Start())
 
 			for h := int64(2); h <= lastHeight; h++ {
-				client.headers <- ctypes.ResultEvent{Data: tmtypes.EventDataNewBlockHeader{Header: tmtypes.Header{Height: h}}}
+				client.headers <- newHeader(h)
 			}
 			if tc.wantIndexed != nil {
 				s.Require().Eventually(func() bool { return len(idx.indexed()) == len(tc.wantIndexed) },
@@ -114,10 +125,35 @@ func (s *IndexerServiceTestSuite) TestIndexAndStop() {
 			case <-time.After(5 * time.Second):
 				s.FailNow("indexer service did not stop")
 			}
-			s.Require().True(client.unsubscribed.Load())
+			s.Require().True(client.unsubscribed)
+			s.Require().NoError(client.unsubscribeErr, "the subscription was not drained while unsubscribing")
 			s.Require().Equal(tc.wantIndexed, idx.indexed())
 		})
 	}
+}
+
+func (s *IndexerServiceTestSuite) TestStartError() {
+	boom := errors.New("boom")
+	testCases := []struct {
+		name     string
+		malleate func(*fakeIndexerClient)
+	}{
+		{"status fails", func(c *fakeIndexerClient) { c.statusErr = boom }},
+		{"subscribe fails", func(c *fakeIndexerClient) { c.subscribeErr = boom }},
+	}
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			client := &fakeIndexerClient{headers: make(chan ctypes.ResultEvent)}
+			tc.malleate(client)
+			svc := NewEVMIndexerService(&recordingIndexer{}, client, false)
+			s.Require().ErrorIs(svc.Start(), boom)
+			s.Require().False(svc.IsRunning())
+		})
+	}
+}
+
+func newHeader(height int64) ctypes.ResultEvent {
+	return ctypes.ResultEvent{Data: tmtypes.EventDataNewBlockHeader{Header: tmtypes.Header{Height: height}}}
 }
 
 func heightRange(from, to int64) []int64 {
