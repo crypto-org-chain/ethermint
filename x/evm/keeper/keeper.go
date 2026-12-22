@@ -363,18 +363,18 @@ func (k Keeper) AddTransientGasUsed(ctx sdk.Context, gasUsed uint64) (uint64, er
 }
 
 // deployedHistorySlot returns the EIP-2935 contract slot for height, or false if the contract is not deployed.
-func (k Keeper) deployedHistorySlot(ctx sdk.Context, height uint64) (common.Hash, bool) {
+func (k Keeper) deployedHistorySlot(ctx sdk.Context, height, window uint64) (common.Hash, bool) {
 	acct := k.GetAccount(ctx, ethparams.HistoryStorageAddress)
 	if acct == nil || !acct.IsContract() {
 		return common.Hash{}, false
 	}
-	return k.historySlot(ctx, height), true
+	return historySlot(height, window), true
 }
 
-// historySlot returns the EIP-2935 contract slot that holds the hash of height.
-func (k Keeper) historySlot(ctx sdk.Context, height uint64) common.Hash {
+// historySlot returns the EIP-2935 contract slot that holds the hash of height in a ring of window slots.
+func historySlot(height, window uint64) common.Hash {
 	var slot common.Hash
-	binary.BigEndian.PutUint64(slot[24:], height%k.GetParams(ctx).EffectiveHistoryServeWindow())
+	binary.BigEndian.PutUint64(slot[24:], height%window)
 	return slot
 }
 
@@ -395,7 +395,7 @@ func (k Keeper) ProcessParentBlockHash(ctx sdk.Context) {
 	if err != nil {
 		return
 	}
-	slot, ok := k.deployedHistorySlot(ctx, parent)
+	slot, ok := k.deployedHistorySlot(ctx, parent, k.GetParams(ctx).EffectiveHistoryServeWindow())
 	if !ok {
 		return
 	}
@@ -411,9 +411,10 @@ func (k Keeper) ProcessParentBlockHash(ctx sdk.Context) {
 
 // GetHistoryContractHash reads the hash of height from the EIP-2935 contract only, without the legacy store fallback.
 // The latest block's hash reaches the contract only when the next block's BeginBlock runs.
-// The contract is a ring of HistoryServeWindow slots, so height must be within that window of the current block.
-func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height uint64) (common.Hash, bool) {
-	slot, ok := k.deployedHistorySlot(ctx, height)
+// The contract is a ring of window slots (the effective HistoryServeWindow), so height must be within that
+// window of the current block.
+func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height, window uint64) (common.Hash, bool) {
+	slot, ok := k.deployedHistorySlot(ctx, height, window)
 	if !ok {
 		return common.Hash{}, false
 	}
@@ -422,12 +423,12 @@ func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height uint64) (common.H
 }
 
 // GetHeaderHash returns the hash of height from the legacy store, which holds the latest block's hash until
-// the next block starts, falling back to the EIP-2935 contract.
-func (k Keeper) GetHeaderHash(ctx sdk.Context, height uint64) common.Hash {
+// the next block starts, falling back to the EIP-2935 contract of window slots.
+func (k Keeper) GetHeaderHash(ctx sdk.Context, height, window uint64) common.Hash {
 	if hash := ctx.KVStore(k.storeKey).Get(types.GetHeaderHashKey(height)); len(hash) > 0 {
 		return common.BytesToHash(hash)
 	}
-	hash, _ := k.GetHistoryContractHash(ctx, height)
+	hash, _ := k.GetHistoryContractHash(ctx, height, window)
 	return hash
 }
 

@@ -160,7 +160,22 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 				k := suite.App.EvmKeeper
 				k.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash()))
 				k.ProcessParentBlockHash(suite.Ctx.WithBlockHeight(height + 1))
-				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height))
+				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height), evmtypes.DefaultHistoryServeWindow)
+				suite.Require().True(moved)
+			},
+			common.BytesToHash(hash),
+		},
+		{
+			"header moved to the EIP-2935 contract of a custom window",
+			height - 1,
+			func(height int64) {
+				k := suite.App.EvmKeeper
+				params := k.GetParams(suite.Ctx)
+				params.HistoryServeWindow = 10
+				suite.Require().NoError(k.SetParams(suite.Ctx, params))
+				k.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash()))
+				k.ProcessParentBlockHash(suite.Ctx.WithBlockHeight(height + 1))
+				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height), 10)
 				suite.Require().True(moved)
 			},
 			common.BytesToHash(hash),
@@ -199,7 +214,8 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 			suite.SetupTest() // reset
 			tc.malleate(int64(tc.height))
 			suite.Ctx = suite.Ctx.WithBlockHeight(header.Height)
-			hash := suite.App.EvmKeeper.GetHashFn(suite.Ctx, evmtypes.DefaultHeaderHashNum)(tc.height)
+			params := suite.App.EvmKeeper.GetParams(suite.Ctx)
+			hash := suite.App.EvmKeeper.GetHashFn(suite.Ctx, &params)(tc.height)
 			suite.Require().Equal(tc.expHash, hash)
 		})
 	}

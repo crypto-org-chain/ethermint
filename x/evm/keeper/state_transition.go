@@ -56,7 +56,7 @@ func (k *Keeper) NewEVM(
 	blockCtx := vm.BlockContext{
 		CanTransfer:      core.CanTransfer,
 		Transfer:         statedb.Transfer,
-		GetHash:          k.GetHashFn(ctx, cfg.Params.HeaderHashNum),
+		GetHash:          k.GetHashFn(ctx, &cfg.Params),
 		Coinbase:         cfg.CoinBase,
 		GasLimit:         ethermint.BlockGasLimit(ctx),
 		BlockNumber:      cfg.BlockNumber,
@@ -96,7 +96,8 @@ func (k *Keeper) NewEVM(
 //  1. The requested height matches current block height from the context.
 //  2. The requested height is below current block height, follow EIP-2935.
 //  3. The requested height is above current block height, return empty
-func (k Keeper) GetHashFn(ctx sdk.Context, headerHashNum uint64) vm.GetHashFunc {
+func (k Keeper) GetHashFn(ctx sdk.Context, params *types.Params) vm.GetHashFunc {
+	headerHashNum, window := params.HeaderHashNum, params.EffectiveHistoryServeWindow()
 	return func(num64 uint64) common.Hash {
 		h, err := ethermint.SafeInt64(num64)
 		if err != nil {
@@ -122,7 +123,7 @@ func (k Keeper) GetHashFn(ctx sdk.Context, headerHashNum uint64) vm.GetHashFunc 
 
 		if upper > num64 {
 			// The requested height is historical, query EIP-2935 contract storage
-			headerHash := k.GetHeaderHash(ctx, num64)
+			headerHash := k.GetHeaderHash(ctx, num64, window)
 			if headerHash.Cmp(common.Hash{}) != 0 {
 				return headerHash
 			} else if num64 >= lower {
