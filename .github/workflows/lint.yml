@@ -6,6 +6,10 @@ on:
     branches:
       - develop
 
+# Read-only even if the repo default is write: Dependabot PRs build unreviewed dependency code here.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
