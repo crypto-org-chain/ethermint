@@ -127,7 +127,7 @@ commit_file() { # repo path content message ; prints the new sha
 ucommit() { AUTH_NAME="Upstream Dev" AUTH_EMAIL=dev@upstream.example commit_file "$U" "$@"; }
 fcommit() { commit_file "$FW" "$@"; }
 
-fork_start() { # starts the fork branch at the current upstream main
+fork_start() {
   git clone -q "$U" "$FW"
   git -C "$FW" checkout -q -b "$BASE_BRANCH"
 }
@@ -294,8 +294,8 @@ t_conflict_on_first_commit_files_issue() {
 t_conflict_midway_opens_draft_with_remaining_list() {
   new_world
   fork_start
-  local u1 u2 u3
-  u1=$(ucommit d.txt $'d\n' "u1")
+  local u2 u3
+  ucommit d.txt $'d\n' "u1" >/dev/null
   u2=$(ucommit a.txt $'upstream\n' "u2")
   u3=$(ucommit e.txt $'e\n' "u3")
   git -C "$U" tag v0.55.1
@@ -308,7 +308,6 @@ t_conflict_midway_opens_draft_with_remaining_list() {
   assert_out "would-be: opened-draft"
   assert_out "git cherry-pick -x $u2 $u3"
   assert_eq "$(branch_subjects v0.55.1 | tr '\n' ' ')" "u1 " "only u1 is on the branch"
-  : "$u1"
   run_sync DRY_RUN=false UPSTREAM_URL="file://$U"
   assert_out "result: opened-draft"
   assert_log "--draft"

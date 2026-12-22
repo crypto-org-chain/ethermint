@@ -48,4 +48,6 @@ jobs:
           dry-run: ${{ inputs.dry-run || 'false' }}
 ```
 
-Run `bash .github/actions/upstream-sync/test.sh` to test the script locally; it needs bash 4.4 or later (macOS ships 3.2: use `nix-shell -p bash`), git 2.45 or later, jq and go.
+For pin-bump mode, see `.github/workflows/fork-pin-bump.yml`, which bumps ethermint's go-ethereum pin.
+
+The action needs a Linux runner with bash 4.4 or later, git 2.45 or later, `gh` and `jq`; GitHub's `ubuntu-latest` has them. Run `bash .github/actions/upstream-sync/test.sh` to test the script locally; it also needs go (macOS ships bash 3.2: use `nix-shell -p bash`).

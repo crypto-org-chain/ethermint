@@ -17,7 +17,6 @@ CREATE_COMMIT_MUTATION='mutation($input: CreateCommitOnBranchInput!) { createCom
 : "${POST_UPDATE:=go mod tidy}"
 
 WORK=""
-RESULT=""
 SUMMARY_LABEL="upstream-sync"
 LATEST="" CURRENT="" PENDING="" PLAN_STATUS=""
 APPLIED="" PRESENT="" UNION_RESOLVED="" CONFLICT_SHA="" REMAINING=""
@@ -48,24 +47,27 @@ validate_ref() { # name value
   git check-ref-format --branch "$2" >/dev/null 2>&1 || die "$1 '$2' is not a valid branch name"
 }
 
+validate_repo() { # name value
+  [[ $2 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$1 '$2' must be owner/repo"
+}
+
 validate_common() {
   require_env UPSTREAM SERIES BASE GITHUB_REPOSITORY
   validate_series "$SERIES"
   validate_ref base "$BASE"
-  [[ $UPSTREAM =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "upstream '$UPSTREAM' must be owner/repo"
-  [[ $GITHUB_REPOSITORY =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "GITHUB_REPOSITORY '$GITHUB_REPOSITORY' must be owner/repo"
+  validate_repo upstream "$UPSTREAM"
+  validate_repo GITHUB_REPOSITORY "$GITHUB_REPOSITORY"
   case $PRERELEASE in true | false) ;; *) die "prerelease must be true or false" ;; esac
   case $DRY_RUN in true | false) ;; *) die "dry-run must be true or false" ;; esac
 }
 
 emit() { # result [detail]
-  RESULT=$1
-  printf 'result: %s\n' "$RESULT"
+  printf 'result: %s\n' "$1"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    printf 'result=%s\n' "$RESULT" >>"$GITHUB_OUTPUT"
+    printf 'result=%s\n' "$1" >>"$GITHUB_OUTPUT"
   fi
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    printf -- '- %s: %s %s\n' "$SUMMARY_LABEL" "$RESULT" "${2:-}" >>"$GITHUB_STEP_SUMMARY"
+    printf -- '- %s: %s %s\n' "$SUMMARY_LABEL" "$1" "${2:-}" >>"$GITHUB_STEP_SUMMARY"
   fi
 }
 
@@ -116,7 +118,6 @@ tag_gt() { # a b: true when a is a higher version than b
   [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | tag_sort | tail -n 1)" = "$1" ]
 }
 
-# Tags of the series that pass the tag format check; prerelease tags only when asked.
 series_tags() { # gitdir series include-prerelease
   local re="^${2//./\\.}\\.[0-9]+(-[0-9A-Za-z.]+)?\$"
   git --git-dir="$1" for-each-ref --format='%(refname:strip=2)' refs/tags |
@@ -277,14 +278,17 @@ compute_unsigned_reason() { # base-sha
   fi
 }
 
-# Publishes the local HEAD as <branch> and opens the PR, or prints the plan in dry-run mode.
 open_pr() { # branch title body-file draft base-sha
-  local branch=$1 title=$2 body=$3 draft=$4 base_sha=$5 kind url
+  local branch=$1 title=$2 body=$3 draft=$4 base_sha=$5 kind=opened url
+  local create=(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body-file "$body")
   compute_unsigned_reason "$base_sha"
   if [ -n "$UNSIGNED_REASON" ]; then
     printf '\n- These commits are unsigned: %s, so the branch was pushed directly.\n' "$UNSIGNED_REASON" >>"$body"
   fi
-  if is_true "$draft"; then kind=opened-draft; else kind=opened; fi
+  if is_true "$draft"; then
+    kind=opened-draft
+    create+=(--draft)
+  fi
   if is_true "$DRY_RUN"; then
     printf -- '--- body ---\n'
     cat "$body"
@@ -293,11 +297,7 @@ open_pr() { # branch title body-file draft base-sha
     return 0
   fi
   publish "$branch" "$base_sha"
-  if is_true "$draft"; then
-    url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body-file "$body" --draft)
-  else
-    url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body-file "$body")
-  fi
+  url=$("${create[@]}")
   emit "$kind" "$url"
 }
 
@@ -494,9 +494,9 @@ cmd_pin_bump() {
   validate_common
   require_env MODULE FORK_REPO FORK_BRANCH
   validate_ref fork-branch "$FORK_BRANCH"
-  [[ $FORK_REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "fork-repo '$FORK_REPO' must be owner/repo"
+  validate_repo fork-repo "$FORK_REPO"
   [[ $MODULE =~ ^[A-Za-z0-9_.~/-]+$ ]] || die "module '$MODULE' has unexpected characters"
-  local elem="${MODULE##*/}" required synced fork_sha branch dedupe_result analysis base_sha dependency_files
+  local elem="${MODULE##*/}" required required_tag synced fork_sha branch dedupe_result analysis base_sha dependency_files
   SUMMARY_LABEL="upstream-sync pin-bump $elem"
   make_work_dir
   setup_identity
@@ -509,9 +509,10 @@ cmd_pin_bump() {
   fork_sha=$(git --git-dir="$analysis" rev-parse refs/fork/head)
   required=$(go_mod_version "$MODULE")
   [ -n "$required" ] || die "go.mod does not require $MODULE"
+  required_tag=${required%+incompatible}
   synced=$(synced_tag "$analysis" refs/fork/head "$SERIES")
   printf 'required: %s\nsynced: %s\nfork-head: %s\n' "$required" "${synced:-none}" "$fork_sha"
-  if [ -z "$synced" ] || ! tag_gt "$synced" "${required%+incompatible}"; then
+  if [ -z "$synced" ] || ! tag_gt "$synced" "$required_tag"; then
     emit up-to-date "${required}"
     return 0
   fi
@@ -525,10 +526,6 @@ cmd_pin_bump() {
   git checkout -q -B "$branch"
   go mod edit "-require=$MODULE@$synced" "-replace=$MODULE=github.com/$FORK_REPO@$fork_sha"
   env -u GH_TOKEN bash -c "$POST_UPDATE"
-  if git diff --quiet; then
-    emit up-to-date "go.mod unchanged after update"
-    return 0
-  fi
   dependency_files=$(git diff --name-only)
   printf 'changed: %s\n' "$(printf '%s' "$dependency_files" | tr '\n' ' ')"
   git add -u
@@ -536,11 +533,12 @@ cmd_pin_bump() {
   {
     printf '### What\n\n- Bump `%s` to `%s` and replace it with `%s` at `%s`.\n\n' "$MODULE" "$synced" "$FORK_REPO" "${fork_sha:0:12}"
     printf '### Issue\n\n- `%s` branch `%s` has synced upstream `%s`; this repo requires `%s`.\n\n' "$FORK_REPO" "$FORK_BRANCH" "$synced" "$required"
-    printf '### Solution\n\n- Fork commit: %s\n- Upstream changes: https://github.com/%s/compare/%s...%s\n' "$(github_commit_url "$FORK_REPO" "$fork_sha")" "$UPSTREAM" "${required%+incompatible}" "$synced"
+    printf '### Solution\n\n- Fork commit: %s\n- Upstream changes: https://github.com/%s/compare/%s...%s\n' "$(github_commit_url "$FORK_REPO" "$fork_sha")" "$UPSTREAM" "$required_tag" "$synced"
   } >"$WORK/body.md"
   open_pr "$branch" "chore(deps): bump $elem to $synced" "$WORK/body.md" false "$base_sha"
 }
 
+# plan, synced, tag-gt and unsafe-modes only read state; tests and operators use them to inspect a run.
 main() {
   local cmd=${1:-}
   [ $# -gt 0 ] && shift
@@ -555,6 +553,4 @@ main() {
   esac
 }
 
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  main "$@"
-fi
+main "$@"

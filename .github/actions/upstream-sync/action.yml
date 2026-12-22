@@ -44,6 +44,7 @@ outputs:
 runs:
   using: composite
   steps:
+    # The checkout below wipes the workspace, which holds this action when a caller uses it by local path.
     - name: Stage the script
       shell: bash
       env:
