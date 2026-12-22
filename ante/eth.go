@@ -205,15 +205,9 @@ func CheckEthGasConsume(
 	return newCtx, nil
 }
 
-// CheckEthCanTransfer creates an EVM from the message and calls the BlockContext CanTransfer function to
-// see if the address can execute the transaction.
-func CheckEthCanTransfer(
-	ctx sdk.Context, tx sdk.Tx,
-	baseFee *big.Int,
-	rules params.Rules,
-	evmKeeper interfaces.EVMKeeper,
-	evmParams *evmtypes.Params,
-) error {
+// CheckEthCanTransfer checks each message's fee cap against the base fee and rejects a negative value.
+// It doesn't check the sender's balance: VerifyEthAccount already checks it covers the value plus the gas.
+func CheckEthCanTransfer(tx sdk.Tx, baseFee *big.Int, rules params.Rules) error {
 	for _, msg := range tx.GetMsgs() {
 		msgEthTx, ok := msg.(*evmtypes.MsgEthereumTx)
 		if !ok {
@@ -240,26 +234,9 @@ func CheckEthCanTransfer(
 		if value == nil || value.Sign() == -1 {
 			return fmt.Errorf("value (%s) must be positive", value)
 		}
-		from := common.BytesToAddress(msgEthTx.From)
-		// check that caller has enough balance to cover asset transfer for **topmost** call
-		// NOTE: here the gas consumed is from the context with the infinite gas meter
-		if value.Sign() > 0 && !canTransfer(ctx, evmKeeper, evmParams.EvmDenom, from, value) {
-			return errorsmod.Wrapf(
-				errortypes.ErrInsufficientFunds,
-				"failed to transfer %s from address %s using the EVM block context transfer function",
-				value,
-				from,
-			)
-		}
 	}
 
 	return nil
-}
-
-// canTransfer adapted the core.CanTransfer from go-ethereum
-func canTransfer(ctx sdk.Context, evmKeeper interfaces.EVMKeeper, denom string, from common.Address, amount *big.Int) bool {
-	balance := evmKeeper.GetBalance(ctx, sdk.AccAddress(from.Bytes()), denom)
-	return balance.ToBig().Cmp(amount) >= 0
 }
 
 // CheckAndSetEthSenderNonce handles incrementing the sequence of the signer (i.e sender). If the transaction is a
