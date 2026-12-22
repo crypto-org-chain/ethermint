@@ -170,7 +170,7 @@ func (b *Backend) processBlock(
 ) error {
 	blockHeight := tendermintBlock.Block.Height
 	blockBaseFee := b.baseFeeOrNil(tendermintBlockResult)
-	gasLimitUint64, gasUsed, err := b.blockGas(blockHeight, tendermintBlockResult)
+	gasLimit, gasUsed, err := b.blockGas(blockHeight, tendermintBlockResult)
 	if err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func (b *Backend) processBlock(
 		header := ethtypes.Header{
 			Number:   big.NewInt(blockHeight),
 			BaseFee:  targetOneFeeHistory.BaseFee,
-			GasLimit: gasLimitUint64,
+			GasLimit: gasLimit,
 			GasUsed:  gasUsed,
 		}
 		ctx := types.ContextWithHeight(blockHeight)
@@ -202,11 +202,11 @@ func (b *Backend) processBlock(
 	}
 	gasusedfloat := float64(gasUsed)
 
-	if gasLimitUint64 <= 0 {
-		return fmt.Errorf("gasLimit of block height %d should be bigger than 0 , current gaslimit %d", blockHeight, gasLimitUint64)
+	if gasLimit == 0 {
+		return fmt.Errorf("gasLimit of block height %d should be bigger than 0 , current gaslimit %d", blockHeight, gasLimit)
 	}
 
-	gasUsedRatio := gasusedfloat / float64(gasLimitUint64)
+	gasUsedRatio := gasusedfloat / float64(gasLimit)
 	blockGasUsed := gasusedfloat
 	targetOneFeeHistory.GasUsedRatio = gasUsedRatio
 

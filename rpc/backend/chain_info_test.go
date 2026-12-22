@@ -744,12 +744,12 @@ func (suite *BackendTestSuite) TestProcessBlock() {
 	baseFee := big.NewInt(1_000_000_000)
 
 	testCases := []struct {
-		name           string
-		gasUsed        int64
-		expNextBaseFee func(next *big.Int) bool
+		name    string
+		gasUsed int64
+		expCmp  int // sign of NextBaseFee compared with baseFee
 	}{
-		{"gas used below target lowers the next base fee", 21_000, func(next *big.Int) bool { return next.Cmp(baseFee) < 0 }},
-		{"gas used above target raises the next base fee", 3_000_000_000, func(next *big.Int) bool { return next.Cmp(baseFee) > 0 }},
+		{"gas used below target lowers the next base fee", 21_000, -1},
+		{"gas used above target raises the next base fee", 3_000_000_000, 1},
 	}
 	for _, tc := range testCases {
 		suite.Run(tc.name, func() {
@@ -775,7 +775,7 @@ func (suite *BackendTestSuite) TestProcessBlock() {
 			suite.Require().NoError(err)
 			suite.Require().Equal(float64(tc.gasUsed)/float64(gasLimit), target.GasUsedRatio)
 			suite.Require().Equal(baseFee, target.BaseFee)
-			suite.Require().True(tc.expNextBaseFee(target.NextBaseFee), "next base fee %s", target.NextBaseFee)
+			suite.Require().Equal(tc.expCmp, target.NextBaseFee.Cmp(baseFee), "next base fee %s, base fee %s", target.NextBaseFee, baseFee)
 		})
 	}
 }
