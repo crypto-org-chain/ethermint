@@ -4,6 +4,7 @@
 # shellcheck disable=SC2016,SC2153
 set -euo pipefail
 # Without it, a failure inside $(...) is ignored and the caller reads empty output as a result; needs bash >= 4.4.
+# Process substitutions still ignore failures, so loops read from a captured variable instead.
 shopt -s inherit_errexit
 
 SERIES_RE='^v[0-9]+\.[0-9]+$'
@@ -157,7 +158,8 @@ compute_plan() { # gitdir head series
 
 # Highest release tag the fork already contains, by ancestry or by patch equivalence.
 synced_tag() { # gitdir head series
-  local t pending
+  local t pending tags
+  tags=$(series_tags "$1" "$3" "$PRERELEASE" | tag_sort_desc)
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     if is_ancestor "$1" "refs/tags/$t" "$2"; then
@@ -169,7 +171,7 @@ synced_tag() { # gitdir head series
       printf '%s\n' "$t"
       return 0
     fi
-  done < <(series_tags "$1" "$3" "$PRERELEASE" | tag_sort_desc)
+  done <<<"$tags"
 }
 
 # Prints "<kind>\t<old mode>\t<new mode>\t<path>" per path changed by the commit.
@@ -184,14 +186,16 @@ raw_changes() { # commit
 
 # Commits in base..head that the GitHub API cannot recreate: modes other than 100644 or 000000.
 unsafe_modes() { # base head
-  local c status om nm path
-  for c in $(git rev-list --reverse "$1..$2"); do
+  local c commits changes status om nm path
+  commits=$(git rev-list --reverse "$1..$2")
+  for c in $commits; do
+    changes=$(raw_changes "$c")
     while IFS=$'\t' read -r status om nm path; do
       case $om:$nm in
         100644:100644 | 100644:000000 | 000000:100644) ;;
         *) printf '%s\t%s\t%s\t%s\n' "$c" "$path" "$om" "$nm" ;;
       esac
-    done < <(raw_changes "$c")
+    done <<<"$changes"
   done
 }
 
@@ -209,23 +213,23 @@ dedupe() { # repo base branch prefix tag
 github_commit_url() { printf 'https://github.com/%s/commit/%s' "$1" "$2"; }
 
 replay_commit() { # commit expected-head-oid branch
-  local c=$1 expected=$2 branch=$3 status om nm path body author headline
+  local c=$1 expected=$2 branch=$3 changes status om nm path body author headline
+  changes=$(raw_changes "$c")
   : >"$WORK/adds.jsonl"
   : >"$WORK/dels.jsonl"
   while IFS=$'\t' read -r status om nm path; do
+    [ -n "$status" ] || continue
     if [ "$status" = D ]; then
       jq -cn --arg p "$path" '{path: $p}' >>"$WORK/dels.jsonl"
     else
       git cat-file blob "$c:$path" | base64 | tr -d '\n' >"$WORK/blob.b64"
       jq -cn --arg p "$path" --rawfile c "$WORK/blob.b64" '{path: $p, contents: $c}' >>"$WORK/adds.jsonl"
     fi
-  done < <(raw_changes "$c")
+  done <<<"$changes"
   headline=$(git log -1 --format=%s "$c")
   author=$(git log -1 --format='%an <%ae>' "$c")
   body=$(git log -1 --format=%b "$c")
-  if [ "$(git log -1 --format=%ae "$c")" != "$(git var GIT_COMMITTER_IDENT | sed 's/.*<\(.*\)>.*/\1/')" ]; then
-    body+=$'\n\n'"Co-authored-by: $author"
-  fi
+  body+=$'\n\n'"Co-authored-by: $author"
   jq -n --arg q "$CREATE_COMMIT_MUTATION" --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" \
     --arg headline "$headline" --arg body "$body" --arg oid "$expected" \
     --slurpfile adds "$WORK/adds.jsonl" --slurpfile dels "$WORK/dels.jsonl" \
@@ -239,11 +243,12 @@ replay_commit() { # commit expected-head-oid branch
 
 # Replays the commits with the GraphQL API so GitHub signs them, then proves the trees match.
 publish_signed() { # branch base-sha
-  local branch=$1 base_sha=$2 oid c
+  local branch=$1 base_sha=$2 oid c commits
   gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/heads/$branch" -f "sha=$base_sha" >/dev/null 2>&1 ||
     gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$branch" -f "sha=$base_sha" -F force=true >/dev/null
   oid=$base_sha
-  for c in $(git rev-list --reverse "$base_sha..HEAD"); do
+  commits=$(git rev-list --reverse "$base_sha..HEAD")
+  for c in $commits; do
     oid=$(replay_commit "$c" "$oid" "$branch")
     case $oid in "" | null) die "createCommitOnBranch returned no commit for $c" ;; esac
   done
@@ -261,8 +266,9 @@ publish() { # branch base-sha
 }
 
 compute_unsigned_reason() { # base-sha
-  local first c path om nm
-  first=$(unsafe_modes "$1" HEAD | head -n 1)
+  local modes first c path om nm
+  modes=$(unsafe_modes "$1" HEAD)
+  first=${modes%%$'\n'*}
   UNSIGNED_REASON=""
   if [ -n "$first" ]; then
     IFS=$'\t' read -r c path om nm <<<"$first"

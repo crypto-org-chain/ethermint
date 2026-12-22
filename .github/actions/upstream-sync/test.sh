@@ -354,14 +354,14 @@ t_changelog_conflict_with_code_conflict_stops() {
   assert_out "conflict: $u1"
   assert_out "union-resolved: 0"
 }
-t_changelog_path_with_space_is_not_union_resolved() {
+t_changelog_path_with_glob_character_is_not_union_resolved() {
   new_world
-  ucommit 'x/my mod/CHANGELOG.md' $'# Changelog\n\nbase\n' "set up" >/dev/null
+  ucommit 'x/a*b/CHANGELOG.md' $'# Changelog\n\nbase\n' "set up" >/dev/null
   fork_start
   local u1
-  u1=$(ucommit 'x/my mod/CHANGELOG.md' $'# Changelog\n\nupstream entry\n' "u1")
+  u1=$(ucommit 'x/a*b/CHANGELOG.md' $'# Changelog\n\nupstream entry\n' "u1")
   git -C "$U" tag v0.55.1
-  fcommit 'x/my mod/CHANGELOG.md' $'# Changelog\n\nfork entry\n' "f1" >/dev/null
+  fcommit 'x/a*b/CHANGELOG.md' $'# Changelog\n\nfork entry\n' "f1" >/dev/null
   finish_world
   run_sync
   assert_out "conflict: $u1"
@@ -575,6 +575,25 @@ t_pin_bump_up_to_date_when_required_is_synced() {
   assert_eq "$(git -C "$C" rev-parse --abbrev-ref HEAD)" main "no branch is made"
 }
 
+t_pin_bump_fails_when_fork_shares_no_history() {
+  pin_world ancestor v1.17.9
+  git -C "$FW" checkout -q --orphan unrelated
+  git -C "$FW" rm -rqf .
+  fcommit z.txt $'z\n' "unrelated root" >/dev/null
+  git -C "$FW" branch -qf release/1.17 unrelated
+  run_pin
+  [ "$RC" != 0 ] || fail "pin-bump must fail when the synced tag cannot be computed"
+  assert_not_out "would-be:"
+}
+
+# shellcheck disable=SC2016 # expanded by the script's bash -c
+t_pin_bump_post_update_does_not_see_token() {
+  pin_world ancestor v1.17.9
+  run_pin GH_TOKEN=secret POST_UPDATE='test -z "${GH_TOKEN:-}"'
+  assert_rc 0
+  assert_out "would-be: opened"
+}
+
 t_pin_bump_skips_rejected_pr_for_same_version() {
   pin_world ancestor v1.17.9
   echo '[{"number":2,"state":"CLOSED","headRefName":"pin-bump/go-ethereum/v1.17.11","title":"chore(deps): bump go-ethereum to v1.17.11"}]' >"$GH_PRS"
@@ -638,10 +657,14 @@ t_api_safety_flags_exec_bit_and_symlink() {
 t_unsafe_commit_is_pushed_unsigned_and_said_so() {
   new_world
   fork_start
-  printf '#!/bin/sh\n' >"$U/run.sh"
-  chmod +x "$U/run.sh"
-  git -C "$U" add run.sh
-  git -C "$U" commit -q -m "u1 exec"
+  local f
+  for f in run.sh lint.sh; do
+    printf '#!/bin/sh\n' >"$U/$f"
+    chmod +x "$U/$f"
+    git -C "$U" add "$f"
+    git -C "$U" commit -q -m "add $f"
+  done
+  ucommit x.txt $'x\n' "u3" >/dev/null
   git -C "$U" tag v0.55.1
   finish_world
   run_sync DRY_RUN=false
