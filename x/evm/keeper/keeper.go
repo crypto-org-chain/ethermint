@@ -43,6 +43,10 @@ import (
 // CustomContractFn defines a custom precompiled contract generator with ctx, rules and returns a precompiled contract.
 type CustomContractFn func(sdk.Context, ethparams.Rules) vm.PrecompiledContract
 
+// PreinstallAddressPolicy returns an error if no preinstall may be placed at addr.
+// It runs in consensus, so it must be deterministic.
+type PreinstallAddressPolicy func(ctx sdk.Context, addr common.Address) error
+
 // GasNoLimit is the value for keeper.queryMaxGasLimit in case there is no limit
 const GasNoLimit = 0
 
@@ -83,6 +87,8 @@ type Keeper struct {
 	hooks types.EvmHooks
 
 	customContractFns []CustomContractFn
+
+	preinstallAddressPolicy PreinstallAddressPolicy
 
 	// queryMaxGasLimit max amount of gas allowed during a single tx execution, 0 means no limit
 	queryMaxGasLimit uint64
@@ -232,6 +238,17 @@ func (k *Keeper) SetHooks(eh types.EvmHooks) *Keeper {
 	return k
 }
 
+// SetPreinstallAddressPolicy sets an extra rule that AddPreinstalls applies to every target address.
+// It panics if called more than once.
+func (k *Keeper) SetPreinstallAddressPolicy(p PreinstallAddressPolicy) *Keeper {
+	if k.preinstallAddressPolicy != nil {
+		panic("cannot set preinstall address policy twice")
+	}
+
+	k.preinstallAddressPolicy = p
+	return k
+}
+
 // PostTxProcessing delegate the call to the hooks. If no hook has been registered, this function returns with a `nil` error
 func (k *Keeper) PostTxProcessing(ctx sdk.Context, msg *core.Message, receipt *ethtypes.Receipt) error {
 	if k.hooks == nil {
@@ -345,35 +362,58 @@ func (k Keeper) AddTransientGasUsed(ctx sdk.Context, gasUsed uint64) (uint64, er
 	return result, nil
 }
 
-// historyStorageSlot returns the EIP-2935 contract slot for height, or false if the contract is not deployed.
-func (k Keeper) historyStorageSlot(ctx sdk.Context, height uint64) (common.Hash, bool) {
+// deployedHistorySlot returns the EIP-2935 contract slot for height, or false if the contract is not deployed.
+func (k Keeper) deployedHistorySlot(ctx sdk.Context, height uint64) (common.Hash, bool) {
 	acct := k.GetAccount(ctx, ethparams.HistoryStorageAddress)
 	if acct == nil || !acct.IsContract() {
 		return common.Hash{}, false
 	}
-	var slot common.Hash
-	binary.BigEndian.PutUint64(slot[24:], height%k.GetParams(ctx).EffectiveHistoryServeWindow())
-	return slot, true
+	return k.historySlot(ctx, height), true
 }
 
-// SetHeaderHash stores the hash of the current block header in the store.
+// historySlot returns the EIP-2935 contract slot that holds the hash of height.
+func (k Keeper) historySlot(ctx sdk.Context, height uint64) common.Hash {
+	var slot common.Hash
+	binary.BigEndian.PutUint64(slot[24:], height%k.GetParams(ctx).EffectiveHistoryServeWindow())
+	return slot
+}
+
+// SetHeaderHash stores the current block's hash in the legacy store, where it stays until the next block
+// moves it into the EIP-2935 contract, or until pruned when there is no contract.
 func (k Keeper) SetHeaderHash(ctx sdk.Context) {
 	height, err := ethermint.SafeUint64(ctx.BlockHeight())
 	if err != nil {
 		panic(err)
 	}
-	if slot, ok := k.historyStorageSlot(ctx, height); ok {
-		k.SetState(ctx, ethparams.HistoryStorageAddress, slot, ctx.HeaderHash())
-		return
-	}
-	// fallback old implementation
 	ctx.KVStore(k.storeKey).Set(types.GetHeaderHashKey(height), ctx.HeaderHash())
 }
 
+// ProcessParentBlockHash moves the parent block's hash from the legacy store into the EIP-2935 contract, as geth
+// does before a block's txs. Call it before any EVM code of the block. It does nothing without the contract or once moved.
+func (k Keeper) ProcessParentBlockHash(ctx sdk.Context) {
+	parent, err := ethermint.SafeUint64(ctx.BlockHeight() - 1)
+	if err != nil {
+		return
+	}
+	slot, ok := k.deployedHistorySlot(ctx, parent)
+	if !ok {
+		return
+	}
+	store := ctx.KVStore(k.storeKey)
+	key := types.GetHeaderHashKey(parent)
+	hash := store.Get(key)
+	if len(hash) == 0 {
+		return
+	}
+	k.SetState(ctx, ethparams.HistoryStorageAddress, slot, hash)
+	store.Delete(key)
+}
+
 // GetHistoryContractHash reads the hash of height from the EIP-2935 contract only, without the legacy store fallback.
+// The latest block's hash reaches the contract only when the next block's BeginBlock runs.
 // The contract is a ring of HistoryServeWindow slots, so height must be within that window of the current block.
 func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height uint64) (common.Hash, bool) {
-	slot, ok := k.historyStorageSlot(ctx, height)
+	slot, ok := k.deployedHistorySlot(ctx, height)
 	if !ok {
 		return common.Hash{}, false
 	}
@@ -381,19 +421,14 @@ func (k Keeper) GetHistoryContractHash(ctx sdk.Context, height uint64) (common.H
 	return hash, hash != (common.Hash{})
 }
 
-// GetHeaderHash returns the hash of height from the EIP-2935 contract, falling back to the legacy header hash store.
+// GetHeaderHash returns the hash of height from the legacy store, which holds the latest block's hash until
+// the next block starts, falling back to the EIP-2935 contract.
 func (k Keeper) GetHeaderHash(ctx sdk.Context, height uint64) common.Hash {
-	if hash, ok := k.GetHistoryContractHash(ctx, height); ok {
-		return hash
+	if hash := ctx.KVStore(k.storeKey).Get(types.GetHeaderHashKey(height)); len(hash) > 0 {
+		return common.BytesToHash(hash)
 	}
-	// fall back to old behavior for retro compatibility
-	// TODO can be removed along with DeleteHeaderHash once HistoryStorage has been filled up in next protocol upgrade
-	store := ctx.KVStore(k.storeKey)
-	hashByte := store.Get(types.GetHeaderHashKey(height))
-	if len(hashByte) > 0 {
-		return common.BytesToHash(hashByte)
-	}
-	return common.Hash{}
+	hash, _ := k.GetHistoryContractHash(ctx, height)
+	return hash
 }
 
 // DeleteHeaderHash removes the hash of a block header from the store by height
@@ -416,6 +451,12 @@ func (k *Keeper) AddPreinstalls(ctx sdk.Context, preinstalls []types.Preinstall)
 		if address == ethparams.SystemAddress {
 			return errorsmod.Wrapf(types.ErrInvalidPreinstall,
 				"preinstall %s, address %s is the system address", preinstall.Name, preinstall.Address)
+		}
+
+		if k.preinstallAddressPolicy != nil {
+			if err := k.preinstallAddressPolicy(ctx, address); err != nil {
+				return err
+			}
 		}
 
 		// check that the address does not conflict with the precompiles

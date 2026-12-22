@@ -19,12 +19,11 @@ jobs:
       - name: "Setup Go"
         uses: actions/setup-go@v7
         with:
-          go-version: "1.26.11"
-          check-latest: true
+          go-version-file: go.mod
       - name: "Dependency Review"
         uses: actions/dependency-review-action@v5
         with:
-          base-ref: ${{ github.event.pull_request.base.sha || 'master' }}
+          base-ref: ${{ github.event.pull_request.base.sha || 'develop' }}
           head-ref: ${{ github.event.pull_request.head.sha || github.ref }}
           fail-on-severity: high
       - name: "Go vulnerability check"
@@ -40,9 +39,24 @@ jobs:
           # module with no fix, so newer x/crypto only moves the finding.
           ALLOWED="GO-2026-4479 GO-2024-2584 GO-2026-5932"
 
-          make vulncheck 2>&1 | tee govulncheck-output.txt || true
+          # PIPESTATUS keeps both statuses: a failed report write must not pass as findings.
+          set +e
+          make vulncheck 2>&1 | tee govulncheck-output.txt
+          read -r make_status tee_status <<< "${PIPESTATUS[*]}"
+          set -e
 
-          vulnerabilities=$(grep -oE 'GO-[0-9]{4}-[0-9]+' govulncheck-output.txt | sort -u)
+          if [ "$tee_status" -ne 0 ]; then
+            echo "::error::could not write the govulncheck report"
+            exit 1
+          fi
+
+          # make exits non-zero both for findings and for a scan that could not run.
+          if [ "$make_status" -ne 0 ] && ! grep -q '^Vulnerability #' govulncheck-output.txt; then
+            echo "::error::govulncheck failed to execute"
+            exit 1
+          fi
+
+          vulnerabilities=$(grep '^Vulnerability #' govulncheck-output.txt | grep -oE 'GO-[0-9]{4}-[0-9]+' | sort -u || true)
           echo "Detected vulnerabilities: $vulnerabilities"
 
           for vuln in $vulnerabilities; do

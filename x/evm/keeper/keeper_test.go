@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	_ "embed"
+	"errors"
 	"math"
 	"math/big"
 	"strings"
@@ -201,6 +202,56 @@ func (suite *KeeperTestSuite) TestAddPreinstallsRejectsReservedAddresses() {
 	}
 }
 
+func (suite *KeeperTestSuite) TestAddPreinstallsAddressPolicy() {
+	refused := common.HexToAddress("0x00000000000000000000000000000000000B0b00")
+	allowed := common.HexToAddress("0x00000000000000000000000000000000000A11cE")
+	errRefused := errors.New("refused")
+	preinstall := func(addr common.Address) types.Preinstall {
+		return types.Preinstall{Name: "test", Address: addr.Hex(), Code: "0x6001"}
+	}
+	hasCode := func(addr common.Address) bool {
+		acct := suite.App.EvmKeeper.GetAccount(suite.Ctx, addr)
+		return acct != nil && acct.IsContract()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		targets []common.Address
+		expErr  error
+	}{
+		{"allowed", []common.Address{allowed}, nil},
+		{"refused", []common.Address{refused}, errRefused},
+		{"refused after allowed", []common.Address{allowed, refused}, errRefused},
+	} {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			suite.App.EvmKeeper.SetPreinstallAddressPolicy(func(_ sdk.Context, addr common.Address) error {
+				if addr == refused {
+					return errRefused
+				}
+				return nil
+			})
+
+			var preinstalls []types.Preinstall
+			for _, addr := range tc.targets {
+				preinstalls = append(preinstalls, preinstall(addr))
+			}
+			err := suite.App.EvmKeeper.AddPreinstalls(suite.Ctx, preinstalls)
+			if tc.expErr != nil {
+				suite.Require().ErrorIs(err, tc.expErr)
+			} else {
+				suite.Require().NoError(err)
+				suite.Require().True(hasCode(allowed))
+			}
+			suite.Require().False(hasCode(refused))
+		})
+	}
+
+	suite.Require().Panics(func() {
+		suite.App.EvmKeeper.SetPreinstallAddressPolicy(func(sdk.Context, common.Address) error { return nil })
+	})
+}
+
 func (suite *KeeperTestSuite) deployHistoryContract() {
 	for _, p := range types.DefaultPreinstalls {
 		if common.HexToAddress(p.Address) == ethparams.HistoryStorageAddress {
@@ -214,6 +265,19 @@ func (suite *KeeperTestSuite) deployHistoryContract() {
 func (suite *KeeperTestSuite) TestHeaderHashLookup() {
 	const height = uint64(25)
 	hash := common.BytesToHash([]byte("block 25"))
+	staleHash := common.BytesToHash([]byte("older block in the same slot"))
+	slotOf := func(window uint64) common.Hash {
+		var slot common.Hash
+		slot[31] = byte(height % window)
+		return slot
+	}
+	defaultSlot := func() common.Hash {
+		return slotOf(suite.App.EvmKeeper.GetParams(suite.Ctx).EffectiveHistoryServeWindow())
+	}
+	block := func(h uint64) sdk.Context { return suite.Ctx.WithBlockHeight(int64(h)) }
+	removeContract := func() {
+		suite.Require().NoError(suite.App.EvmKeeper.DeleteAccount(suite.Ctx, ethparams.HistoryStorageAddress))
+	}
 	testCases := []struct {
 		name            string
 		malleate        func()
@@ -221,41 +285,91 @@ func (suite *KeeperTestSuite) TestHeaderHashLookup() {
 		expHeaderHash   common.Hash
 	}{
 		{
-			name:            "stored in the history contract",
-			malleate:        func() { suite.App.EvmKeeper.SetHeaderHash(suite.Ctx) },
+			name:          "pending until the next block starts",
+			malleate:      func() { suite.App.EvmKeeper.SetHeaderHash(suite.Ctx) },
+			expHeaderHash: hash,
+		},
+		{
+			name: "pending hash wins over the stale contract slot",
+			malleate: func() {
+				suite.App.EvmKeeper.SetState(suite.Ctx, ethparams.HistoryStorageAddress, defaultSlot(), staleHash.Bytes())
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+			},
+			expContractHash: staleHash,
+			expHeaderHash:   hash,
+		},
+		{
+			name: "moved into the history contract when the next block starts",
+			malleate: func() {
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+				suite.App.EvmKeeper.ProcessParentBlockHash(block(height + 1))
+			},
 			expContractHash: hash,
 			expHeaderHash:   hash,
 		},
 		{
-			name: "stored in the history contract with a custom window",
+			name: "moved by BeginBlock before the prune when HeaderHashNum is 1",
+			malleate: func() {
+				params := suite.App.EvmKeeper.GetParams(suite.Ctx)
+				params.HeaderHashNum = 1
+				suite.Require().NoError(suite.App.EvmKeeper.SetParams(suite.Ctx, params))
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+				suite.Require().NoError(suite.App.EvmKeeper.BeginBlock(block(height + 1)))
+			},
+			expContractHash: hash,
+			expHeaderHash:   hash,
+		},
+		{
+			name: "moved only once",
+			malleate: func() {
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+				suite.App.EvmKeeper.ProcessParentBlockHash(block(height + 1))
+				suite.App.EvmKeeper.SetState(suite.Ctx, ethparams.HistoryStorageAddress, defaultSlot(), staleHash.Bytes())
+				suite.App.EvmKeeper.ProcessParentBlockHash(block(height + 1))
+			},
+			expContractHash: staleHash,
+			expHeaderHash:   staleHash,
+		},
+		{
+			name: "not moved by a block other than the next",
+			malleate: func() {
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+				suite.App.EvmKeeper.ProcessParentBlockHash(block(height + 2))
+			},
+			expHeaderHash: hash,
+		},
+		{
+			name: "moved into the slot of a custom window",
 			malleate: func() {
 				params := suite.App.EvmKeeper.GetParams(suite.Ctx)
 				params.HistoryServeWindow = 10
 				suite.Require().NoError(suite.App.EvmKeeper.SetParams(suite.Ctx, params))
 				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
-				var slot common.Hash
-				slot[31] = byte(height % 10)
-				suite.Require().Equal(hash, suite.App.EvmKeeper.GetState(suite.Ctx, ethparams.HistoryStorageAddress, slot))
+				suite.App.EvmKeeper.ProcessParentBlockHash(block(height + 1))
+				suite.Require().Equal(hash, suite.App.EvmKeeper.GetState(suite.Ctx, ethparams.HistoryStorageAddress, slotOf(10)))
 			},
 			expContractHash: hash,
 			expHeaderHash:   hash,
 		},
 		{
-			name: "no history contract",
+			name: "kept in the legacy store without a history contract",
 			malleate: func() {
-				suite.Require().NoError(suite.App.EvmKeeper.DeleteAccount(suite.Ctx, ethparams.HistoryStorageAddress))
+				removeContract()
 				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+				suite.App.EvmKeeper.ProcessParentBlockHash(block(height + 1))
 			},
 			expHeaderHash: hash,
 		},
 		{
-			name: "only in the legacy store behind a deployed contract",
+			name: "moved once the history contract is deployed",
 			malleate: func() {
-				suite.Require().NoError(suite.App.EvmKeeper.DeleteAccount(suite.Ctx, ethparams.HistoryStorageAddress))
+				removeContract()
 				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
 				suite.deployHistoryContract()
+				suite.App.EvmKeeper.ProcessParentBlockHash(block(height + 1))
 			},
-			expHeaderHash: hash,
+			expContractHash: hash,
+			expHeaderHash:   hash,
 		},
 		{
 			name:     "not stored",
