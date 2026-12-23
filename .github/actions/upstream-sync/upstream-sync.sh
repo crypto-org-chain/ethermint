@@ -167,13 +167,15 @@ compute_plan() { # gitdir head series
 
 # Prints "<result> PR #<number>" when an existing PR blocks a new one: any open PR for the series, or <branch> closed unmerged.
 blocking_pr() { # repo base branch prefix series
-  local open closed list=(gh pr list --repo "$1" --base "$2" --json "number,state,headRefName,title" --limit 200)
+  local open closed list=(gh pr list --repo "$1" --base "$2" --json "number,state,headRefName,title,isCrossRepository" --limit 200)
   open=$("${list[@]}" --state open)
   # Asked by branch, so a rejected PR still counts after 200 newer ones.
   closed=$("${list[@]}" --state closed --head "$3")
   jq -rs --arg branch "$3" --arg prefix "$4" --arg series "$5" '
     ("(^|[^0-9A-Za-z.])" + ($series | gsub("\\."; "\\.")) + "\\.[0-9]") as $tag
     | add
+    # Anyone can use the same branch name in their own fork.
+    | map(if .isCrossRepository then .headRefName = "" else . end)
     | (map(select(.state == "OPEN" and ((.title | test($tag)) or (.headRefName | startswith($prefix))))) | first) as $open
     | (map(select(.state == "CLOSED" and .headRefName == $branch)) | first) as $rejected
     | if $open then "skipped-open-pr PR #\($open.number)"
@@ -191,7 +193,7 @@ push_commits() { # branch
 # Recreates the single commit HEAD through the API, which GitHub signs, for a base branch that requires signatures.
 push_signed_commit() { # branch
   local paths path tree
-  paths=$(git diff --name-only HEAD^ HEAD)
+  paths=$(git diff --name-only --no-renames HEAD^ HEAD)
   while IFS= read -r path; do
     git cat-file blob "HEAD:$path" | base64 | tr -d '\n' >"$WORK/blob.b64"
     jq -cn --arg p "$path" --rawfile c "$WORK/blob.b64" '{path: $p, contents: $c}' >>"$WORK/additions.jsonl"
@@ -203,6 +205,7 @@ push_signed_commit() { # branch
         message: {headline: $headline},
         fileChanges: {additions: $additions},
         expectedHeadOid: $oid}}}' >"$WORK/request.json"
+  # Only now, so a failure above leaves the remote branch as it was.
   git push -q --force origin "HEAD^:refs/heads/$1"
   tree=$(gh api graphql --input "$WORK/request.json" --jq '.data.createCommitOnBranch.commit.tree.oid')
   # The API cannot set file modes, so a commit that changes one comes back different.

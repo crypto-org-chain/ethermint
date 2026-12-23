@@ -57,15 +57,16 @@ if [ "$1" = api ]; then
 fi
 case "$1 ${2:-}" in
   "pr list") if [ -n "${GH_FAIL_PR_LIST:-}" ]; then echo "HTTP 502" >&2; exit 1; fi
-    state=open head="" limit=30
+    state=open head="" limit=30 fields=""
     while [ $# -gt 0 ]; do
-      case $1 in --state) state=$2 ;; --head) head=$2 ;; --limit) limit=$2 ;; esac
+      case $1 in --state) state=$2 ;; --head) head=$2 ;; --limit) limit=$2 ;; --json) fields=$2 ;; esac
       shift
     done
     if [ ! -f "${GH_PRS:-}" ]; then echo '[]'; exit 0; fi
     # Like gh, "closed" includes merged PRs.
-    jq --arg state "$state" --arg head "$head" --argjson limit "$limit" '
-      map(select((.state == "OPEN") == ($state == "open") and ($head == "" or .headRefName == $head))) | .[:$limit]' "$GH_PRS" ;;
+    jq --arg state "$state" --arg head "$head" --argjson limit "$limit" --arg fields "$fields" '
+      map(select((.state == "OPEN") == ($state == "open") and ($head == "" or .headRefName == $head))) | .[:$limit]
+      | map(with_entries(select(.key | IN($fields | split(",")[]))))' "$GH_PRS" ;;
   "issue list") if [ -f "${GH_ISSUES:-}" ]; then cat "$GH_ISSUES"; else echo '[]'; fi ;;
   "pr create" | "issue create")
     while [ $# -gt 0 ]; do
@@ -476,6 +477,9 @@ t_dedupe_against_existing_prs() {
   dedupe_case "[{\"number\":10,\"state\":\"CLOSED\",\"headRefName\":\"$head/v0.55.0\",\"title\":\"older rejected\"}]" dry-run
   dedupe_case "[{\"number\":11,\"state\":\"OPEN\",\"headRefName\":\"upstream-sync/$BASE_BRANCH-pos/v0.55.0\",\"title\":\"other base\"}]" dry-run
   dedupe_case '[{"number":12,"state":"OPEN","headRefName":"human/fix","title":"bump to v0.56.1"}]' dry-run
+  dedupe_case "[{\"number\":13,\"state\":\"CLOSED\",\"headRefName\":\"$head/v0.55.1\",\"title\":\"from a fork\",\"isCrossRepository\":true}]" dry-run
+  dedupe_case "[{\"number\":14,\"state\":\"OPEN\",\"headRefName\":\"$head/v0.55.1\",\"title\":\"from a fork\",\"isCrossRepository\":true}]" dry-run
+  dedupe_case '[{"number":15,"state":"OPEN","headRefName":"fix","title":"sync v0.55.1","isCrossRepository":true}]' skipped-open-pr
   dedupe_case '[]' dry-run
   dedupe_case "$(jq -nc --arg b "$head/v0.55.1" '[range(500; 299; -1) | {number: ., state: "MERGED", headRefName: "other", title: "other"}]
     + [{number: 1, state: "CLOSED", headRefName: $b, title: "rejected long ago"}]')" skipped-rejected
@@ -620,9 +624,9 @@ t_pin_bump_fails_when_the_api_commit_differs() {
   assert_not_log "pr create"
 }
 
-t_pin_bump_pushes_nothing_when_post_update_deletes_a_file() {
-  pin_publish POST_UPDATE='rm go.sum'
-  [ "$RC" != 0 ] || fail "a deletion the request cannot carry must fail"
+t_pin_bump_pushes_nothing_when_post_update_renames_a_file() {
+  pin_publish POST_UPDATE='git mv go.sum go.sums'
+  [ "$RC" != 0 ] || fail "a rename the request cannot carry must fail"
   assert_eq "$(git --git-dir "$F" log -1 --format=%s pin-bump/go-ethereum/v1.17.10)" "stale" "remote branch"
   assert_not_log "pr create"
 }
