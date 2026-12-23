@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hermetic tests for upstream-sync.sh: local file:// repos, a gh stub on PATH, no network.
 # Usage: test.sh [case-name...]   KEEP=1 keeps the temp dirs.
-# shellcheck disable=SC2337,SC2119,SC2120,SC2181
+# shellcheck disable=SC2181
 set -uo pipefail
 
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/upstream-sync.sh"
@@ -36,8 +36,9 @@ write_gh_stub() {
 printf '%s\n' "$*" >>"$GH_LOG"
 if [ "$1" = api ]; then
   shift
-  [ "$1 $2" = "graphql --input" ] || { echo "unexpected gh api call: $*" >&2; exit 1; }
-  input=$3 R=$GH_REMOTE
+  [ "$1 $2 $4" = "graphql --input --jq" ] || { echo "unexpected gh api call: $*" >&2; exit 1; }
+  input=$3 filter=$5 R=$GH_REMOTE
+  jq -e '.query | test("commit { tree { oid } }")' "$input" >/dev/null || { echo "query does not ask for the tree" >&2; exit 1; }
   branch=$(jq -r .variables.input.branch.branchName "$input")
   cur=$(git --git-dir "$R" rev-parse "refs/heads/$branch")
   [ "$cur" = "$(jq -r .variables.input.expectedHeadOid "$input")" ] || { echo "expectedHeadOid mismatch" >&2; exit 1; }
@@ -51,12 +52,20 @@ if [ "$1" = api ]; then
   new=$(GIT_AUTHOR_NAME=app GIT_COMMITTER_NAME=app \
     git --git-dir "$R" commit-tree "$tree" -p "$cur" -m "$(jq -r .variables.input.message.headline "$input")")
   git --git-dir "$R" update-ref "refs/heads/$branch" "$new"
-  echo "$tree"
+  jq -nr --arg oid "$tree" '{data: {createCommitOnBranch: {commit: {tree: {oid: $oid}}}}}' | jq -r "$filter"
   exit 0
 fi
 case "$1 ${2:-}" in
   "pr list") if [ -n "${GH_FAIL_PR_LIST:-}" ]; then echo "HTTP 502" >&2; exit 1; fi
-    if [ -f "${GH_PRS:-}" ]; then cat "$GH_PRS"; else echo '[]'; fi ;;
+    state=open head="" limit=30
+    while [ $# -gt 0 ]; do
+      case $1 in --state) state=$2 ;; --head) head=$2 ;; --limit) limit=$2 ;; esac
+      shift
+    done
+    if [ ! -f "${GH_PRS:-}" ]; then echo '[]'; exit 0; fi
+    # Like gh, "closed" includes merged PRs.
+    jq --arg state "$state" --arg head "$head" --argjson limit "$limit" '
+      map(select((.state == "OPEN") == ($state == "open") and ($head == "" or .headRefName == $head))) | .[:$limit]' "$GH_PRS" ;;
   "issue list") if [ -f "${GH_ISSUES:-}" ]; then cat "$GH_ISSUES"; else echo '[]'; fi ;;
   "pr create" | "issue create")
     while [ $# -gt 0 ]; do
@@ -449,7 +458,7 @@ dedupe_case() { # prs-json expected-result
   : >"$GH_LOG"
   run_sync
   assert_out "result: $2"
-  assert_log "pr list --repo o/fork --base $BASE_BRANCH --state all"
+  assert_log "pr list --repo o/fork --base $BASE_BRANCH "
 }
 
 t_dedupe_against_existing_prs() {
@@ -468,6 +477,8 @@ t_dedupe_against_existing_prs() {
   dedupe_case "[{\"number\":11,\"state\":\"OPEN\",\"headRefName\":\"upstream-sync/$BASE_BRANCH-pos/v0.55.0\",\"title\":\"other base\"}]" dry-run
   dedupe_case '[{"number":12,"state":"OPEN","headRefName":"human/fix","title":"bump to v0.56.1"}]' dry-run
   dedupe_case '[]' dry-run
+  dedupe_case "$(jq -nc --arg b "$head/v0.55.1" '[range(500; 299; -1) | {number: ., state: "MERGED", headRefName: "other", title: "other"}]
+    + [{number: 1, state: "CLOSED", headRefName: $b, title: "rejected long ago"}]')" skipped-rejected
 }
 
 t_dedupe_stops_when_pr_list_fails() {
@@ -588,10 +599,11 @@ pin_publish() { # [VAR=value ...]
   git init -q --bare "$F"
   git -C "$C" remote add origin "$F"
   git -C "$C" push -q origin main
+  git --git-dir "$F" update-ref refs/heads/pin-bump/go-ethereum/v1.17.10 "$(git --git-dir "$F" commit-tree 'main^{tree}' -m stale)"
   run_pin DRY_RUN=false "$@"
 }
 
-t_pin_bump_commit_is_created_by_the_api() {
+t_pin_bump_api_commit_replaces_a_stale_branch() {
   local b=pin-bump/go-ethereum/v1.17.10
   pin_publish POST_UPDATE='printf "changed" >>go.sum'
   assert_rc 0
@@ -605,6 +617,13 @@ t_pin_bump_fails_when_the_api_commit_differs() {
   pin_publish POST_UPDATE='chmod +x go.mod'
   [ "$RC" != 0 ] || fail "a mode change the API cannot make must fail"
   assert_out "differs from the local tree"
+  assert_not_log "pr create"
+}
+
+t_pin_bump_pushes_nothing_when_post_update_deletes_a_file() {
+  pin_publish POST_UPDATE='rm go.sum'
+  [ "$RC" != 0 ] || fail "a deletion the request cannot carry must fail"
+  assert_eq "$(git --git-dir "$F" log -1 --format=%s pin-bump/go-ethereum/v1.17.10)" "stale" "remote branch"
   assert_not_log "pr create"
 }
 
@@ -645,9 +664,12 @@ t_pin_bump_skips_rejected_pr_for_same_version() {
   assert_out "result: skipped-rejected"
 }
 
-t_pin_bump_skips_open_pr_for_older_version() {
+t_pin_bump_skips_open_pr_for_the_series() {
   pin_world ancestor v1.17.9
   echo '[{"number":2,"state":"OPEN","headRefName":"human/geth","title":"chore(deps): bump go-ethereum to v1.17.10"}]' >"$GH_PRS"
+  run_pin
+  assert_out "result: skipped-open-pr"
+  echo '[{"number":3,"state":"OPEN","headRefName":"pin-bump/go-ethereum/v1.17.10","title":"renamed"}]' >"$GH_PRS"
   run_pin
   assert_out "result: skipped-open-pr"
 }

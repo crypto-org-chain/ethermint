@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Opens a PR when an upstream project ships a new patch release, see README.md.
-# SC2016: backticks in single-quoted formats are Markdown. SC2153: SERIES, BASE and the like come from the environment.
-# shellcheck disable=SC2016,SC2153
+# SC2016: backticks in single-quoted formats are Markdown.
+# shellcheck disable=SC2016
 set -euo pipefail
 # Without it, a failure inside $(...) is ignored and the caller reads empty output as a result; needs bash >= 4.4.
 # Process substitutions still ignore failures, so loops read from a captured variable instead.
@@ -167,15 +167,18 @@ compute_plan() { # gitdir head series
 
 # Prints "<result> PR #<number>" when an existing PR blocks a new one: any open PR for the series, or <branch> closed unmerged.
 blocking_pr() { # repo base branch prefix series
-  local prs
-  prs=$(gh pr list --repo "$1" --base "$2" --state all --json number,state,headRefName,title --limit 200)
-  jq -r --arg branch "$3" --arg prefix "$4" --arg series "$5" '
+  local open closed list=(gh pr list --repo "$1" --base "$2" --json "number,state,headRefName,title" --limit 200)
+  open=$("${list[@]}" --state open)
+  # Asked by branch, so a rejected PR still counts after 200 newer ones.
+  closed=$("${list[@]}" --state closed --head "$3")
+  jq -rs --arg branch "$3" --arg prefix "$4" --arg series "$5" '
     ("(^|[^0-9A-Za-z.])" + ($series | gsub("\\."; "\\.")) + "\\.[0-9]") as $tag
+    | add
     | (map(select(.state == "OPEN" and ((.title | test($tag)) or (.headRefName | startswith($prefix))))) | first) as $open
     | (map(select(.state == "CLOSED" and .headRefName == $branch)) | first) as $rejected
     | if $open then "skipped-open-pr PR #\($open.number)"
       elif $rejected then "skipped-rejected PR #\($rejected.number)"
-      else empty end' <<<"$prs"
+      else empty end' <<<"$open$closed"
 }
 
 github_commit_url() { printf 'https://github.com/%s/commit/%s' "$1" "$2"; }
@@ -188,7 +191,6 @@ push_commits() { # branch
 # Recreates the single commit HEAD through the API, which GitHub signs, for a base branch that requires signatures.
 push_signed_commit() { # branch
   local paths path tree
-  git push -q --force origin "HEAD^:refs/heads/$1"
   paths=$(git diff --name-only HEAD^ HEAD)
   while IFS= read -r path; do
     git cat-file blob "HEAD:$path" | base64 | tr -d '\n' >"$WORK/blob.b64"
@@ -201,6 +203,7 @@ push_signed_commit() { # branch
         message: {headline: $headline},
         fileChanges: {additions: $additions},
         expectedHeadOid: $oid}}}' >"$WORK/request.json"
+  git push -q --force origin "HEAD^:refs/heads/$1"
   tree=$(gh api graphql --input "$WORK/request.json" --jq '.data.createCommitOnBranch.commit.tree.oid')
   # The API cannot set file modes, so a commit that changes one comes back different.
   [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] || die "published branch $1 differs from the local tree"
