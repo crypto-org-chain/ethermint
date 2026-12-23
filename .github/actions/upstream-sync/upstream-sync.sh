@@ -9,7 +9,7 @@ shopt -s inherit_errexit
 
 SERIES_RE='^v[0-9]+\.[0-9]+$'
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
-CREATE_COMMIT_MUTATION='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
+CREATE_COMMIT_MUTATION='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { tree { oid } } } }'
 
 : "${PRERELEASE:=false}"
 : "${DRY_RUN:=false}"
@@ -20,7 +20,6 @@ WORK=""
 SUMMARY_LABEL="upstream-sync"
 LATEST="" CURRENT="" PENDING="" PLAN_STATUS=""
 APPLIED="" PRESENT="" UNION_RESOLVED="" CONFLICT_SHA="" REMAINING=""
-UNSIGNED_REASON=""
 
 log() { printf '%s\n' "$*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -74,9 +73,9 @@ emit() { # result [detail]
 setup_identity() {
   git config --local commit.gpgsign false
   if [ -z "$(git config user.email || true)" ]; then
-    export GIT_AUTHOR_NAME="upstream-sync[bot]" GIT_COMMITTER_NAME="upstream-sync[bot]"
-    export GIT_AUTHOR_EMAIL="upstream-sync@users.noreply.github.com"
-    export GIT_COMMITTER_EMAIL="upstream-sync@users.noreply.github.com"
+    export GIT_AUTHOR_NAME="github-actions[bot]" GIT_COMMITTER_NAME="github-actions[bot]"
+    export GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+    export GIT_COMMITTER_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
   fi
 }
 
@@ -166,32 +165,6 @@ compute_plan() { # gitdir head series
   PLAN_STATUS="pending"
 }
 
-# Prints "<kind>\t<old mode>\t<new mode>\t<path>" per path changed by the commit.
-raw_changes() { # commit
-  local meta path om nm status
-  git diff-tree -r --no-renames --raw -z "$1^" "$1" |
-    while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
-      read -r om nm _ _ status <<<"${meta#:}"
-      printf '%s\t%s\t%s\t%s\n' "$status" "$om" "$nm" "$path"
-    done
-}
-
-# Commits in base..head that the GitHub API cannot recreate: modes other than 100644 or 000000.
-unsafe_modes() { # base head
-  local c commits changes status om nm path
-  commits=$(git rev-list --reverse "$1..$2")
-  for c in $commits; do
-    changes=$(raw_changes "$c")
-    [ -n "$changes" ] || continue
-    while IFS=$'\t' read -r status om nm path; do
-      case $om:$nm in
-        100644:100644 | 100644:000000 | 000000:100644) ;;
-        *) printf '%s\t%s\t%s\t%s\n' "$c" "$path" "$om" "$nm" ;;
-      esac
-    done <<<"$changes"
-  done
-}
-
 # Prints "<result> PR #<number>" when an existing PR blocks a new one: any open PR for the series, or <branch> closed unmerged.
 blocking_pr() { # repo base branch prefix series
   local prs
@@ -207,78 +180,35 @@ blocking_pr() { # repo base branch prefix series
 
 github_commit_url() { printf 'https://github.com/%s/commit/%s' "$1" "$2"; }
 
-replay_commit() { # commit expected-head-oid branch
-  local c=$1 expected=$2 branch=$3 changes status om nm path body author headline
-  changes=$(raw_changes "$c")
-  : >"$WORK/adds.jsonl"
-  : >"$WORK/dels.jsonl"
-  while IFS=$'\t' read -r status om nm path; do
-    if [ "$status" = D ]; then
-      jq -cn --arg p "$path" '{path: $p}' >>"$WORK/dels.jsonl"
-    else
-      git cat-file blob "$c:$path" | base64 | tr -d '\n' >"$WORK/blob.b64"
-      jq -cn --arg p "$path" --rawfile c "$WORK/blob.b64" '{path: $p, contents: $c}' >>"$WORK/adds.jsonl"
-    fi
-  done <<<"$changes"
-  headline=$(git log -1 --format=%s "$c")
-  author=$(git log -1 --format='%an <%ae>' "$c")
-  body=$(git log -1 --format=%b "$c")
-  # Credit the upstream author on cherry-picks; GitHub records the app as the author of every replayed commit.
-  case $body in *"(cherry picked from commit "*) body+=$'\n\n'"Co-authored-by: $author" ;; esac
-  jq -n --arg q "$CREATE_COMMIT_MUTATION" --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" \
-    --arg headline "$headline" --arg body "$body" --arg oid "$expected" \
-    --slurpfile adds "$WORK/adds.jsonl" --slurpfile dels "$WORK/dels.jsonl" \
+# Keeps every commit as picked, with its upstream author; GitHub does not sign them.
+push_commits() { # branch
+  git push -q --force origin "HEAD:refs/heads/$1"
+}
+
+# Recreates the single commit HEAD through the API, which GitHub signs, for a base branch that requires signatures.
+push_signed_commit() { # branch
+  local paths path tree
+  git push -q --force origin "HEAD^:refs/heads/$1"
+  paths=$(git diff --name-only HEAD^ HEAD)
+  while IFS= read -r path; do
+    git cat-file blob "HEAD:$path" | base64 | tr -d '\n' >"$WORK/blob.b64"
+    jq -cn --arg p "$path" --rawfile c "$WORK/blob.b64" '{path: $p, contents: $c}' >>"$WORK/additions.jsonl"
+  done <<<"$paths"
+  jq -n --arg q "$CREATE_COMMIT_MUTATION" --arg repo "$GITHUB_REPOSITORY" --arg branch "$1" \
+    --arg headline "$(git log -1 --format=%s)" --arg oid "$(git rev-parse HEAD^)" --slurpfile additions "$WORK/additions.jsonl" \
     '{query: $q, variables: {input: {
         branch: {repositoryNameWithOwner: $repo, branchName: $branch},
-        message: {headline: $headline, body: $body},
-        fileChanges: {additions: $adds, deletions: $dels},
+        message: {headline: $headline},
+        fileChanges: {additions: $additions},
         expectedHeadOid: $oid}}}' >"$WORK/request.json"
-  gh api graphql --input "$WORK/request.json" --jq '.data.createCommitOnBranch.commit.oid'
+  tree=$(gh api graphql --input "$WORK/request.json" --jq '.data.createCommitOnBranch.commit.tree.oid')
+  # The API cannot set file modes, so a commit that changes one comes back different.
+  [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] || die "published branch $1 differs from the local tree"
 }
 
-# Replays the commits with the GraphQL API so GitHub signs them, then proves the trees match.
-publish_signed() { # branch base-sha
-  local branch=$1 base_sha=$2 oid c commits
-  gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/heads/$branch" -f "sha=$base_sha" >/dev/null 2>&1 ||
-    gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$branch" -f "sha=$base_sha" -F force=true >/dev/null
-  oid=$base_sha
-  commits=$(git rev-list --reverse "$base_sha..HEAD")
-  for c in $commits; do
-    oid=$(replay_commit "$c" "$oid" "$branch")
-    case $oid in "" | null) die "createCommitOnBranch returned no commit for $c" ;; esac
-  done
-  git fetch -q origin "+refs/heads/$branch:refs/upstream-sync/published"
-  [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'refs/upstream-sync/published^{tree}')" ] ||
-    die "published branch $branch differs from the local tree"
-}
-
-publish() { # branch base-sha
-  if [ -n "$UNSIGNED_REASON" ]; then
-    git push -q --force origin "HEAD:refs/heads/$1"
-  else
-    publish_signed "$1" "$2"
-  fi
-}
-
-compute_unsigned_reason() { # base-sha
-  local modes first c path om nm
-  modes=$(unsafe_modes "$1" HEAD)
-  first=${modes%%$'\n'*}
-  UNSIGNED_REASON=""
-  if [ -n "$first" ]; then
-    IFS=$'\t' read -r c path om nm <<<"$first"
-    UNSIGNED_REASON="commit ${c:0:12} changes $(code_span "$path") from mode $om to $nm, which the GitHub API cannot create"
-  fi
-}
-
-# Publishes the local commits as <branch>, signed through the API unless a mode change forbids it.
-open_pr() { # branch title body-file draft base-sha
-  local branch=$1 title=$2 body=$3 draft=$4 base_sha=$5 kind=opened url
+open_pr() { # publish-function branch title body-file draft
+  local publish=$1 branch=$2 title=$3 body=$4 draft=$5 kind=opened url
   local create=(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "$title" --body-file "$body")
-  compute_unsigned_reason "$base_sha"
-  if [ -n "$UNSIGNED_REASON" ]; then
-    printf '\n- These commits are unsigned: %s, so the branch was pushed directly.\n' "$UNSIGNED_REASON" >>"$body"
-  fi
   if is_true "$draft"; then
     kind=opened-draft
     create+=(--draft)
@@ -290,7 +220,7 @@ open_pr() { # branch title body-file draft base-sha
     emit dry-run "$branch"
     return 0
   fi
-  publish "$branch" "$base_sha"
+  "$publish" "$branch"
   url=$("${create[@]}")
   emit "$kind" "$url"
 }
@@ -442,7 +372,7 @@ cmd_sync() {
   validate_common
   make_work_dir
   setup_identity
-  local upstream_url="${UPSTREAM_URL:-https://github.com/$UPSTREAM.git}" head="refs/remotes/origin/$BASE" gitdir branch blocked base_sha
+  local upstream_url="${UPSTREAM_URL:-https://github.com/$UPSTREAM.git}" head="refs/remotes/origin/$BASE" gitdir branch blocked
   if git remote get-url upstream >/dev/null 2>&1; then
     git remote set-url upstream "$upstream_url"
   else
@@ -464,7 +394,6 @@ cmd_sync() {
     emit "${blocked%% *}" "$LATEST, ${blocked#* }"
     return 0
   fi
-  base_sha=$(git rev-parse "$head")
   git checkout -q -B "$branch" "$head"
   pick_all
   print_pick_summary
@@ -477,7 +406,7 @@ cmd_sync() {
     return 0
   fi
   write_sync_body "$WORK/body.md"
-  open_pr "$branch" "chore: sync $BASE with upstream $LATEST" "$WORK/body.md" "$([ -n "$CONFLICT_SHA" ] && echo true || echo false)" "$base_sha"
+  open_pr push_commits "$branch" "chore: sync $BASE with upstream $LATEST" "$WORK/body.md" "$([ -n "$CONFLICT_SHA" ] && echo true || echo false)"
 }
 
 go_mod_version() { # module
@@ -490,7 +419,7 @@ cmd_pin_bump() {
   validate_ref fork-branch "$FORK_BRANCH"
   validate_repo fork-repo "$FORK_REPO"
   [[ $MODULE =~ ^[A-Za-z0-9_.~/-]+$ ]] || die "module '$MODULE' has unexpected characters"
-  local elem="${MODULE##*/}" required required_tag synced fork_sha branch blocked analysis base_sha dependency_files
+  local elem="${MODULE##*/}" required required_tag synced fork_sha branch blocked analysis dependency_files
   SUMMARY_LABEL="upstream-sync pin-bump $elem"
   make_work_dir
   setup_identity
@@ -516,7 +445,6 @@ cmd_pin_bump() {
     emit "${blocked%% *}" "$synced, ${blocked#* }"
     return 0
   fi
-  base_sha=$(git rev-parse HEAD)
   git checkout -q -B "$branch"
   go mod edit "-require=$MODULE@$synced" "-replace=$MODULE=github.com/$FORK_REPO@$fork_sha"
   env -u GH_TOKEN bash -c "$POST_UPDATE"
@@ -530,10 +458,10 @@ cmd_pin_bump() {
     printf '### Issue\n\n- `%s` branch `%s` has synced upstream `%s`; this repo requires `%s`.\n\n' "$FORK_REPO" "$FORK_BRANCH" "$synced" "$required"
     printf '### Solution\n\n- Fork commit: %s\n- Upstream changes: https://github.com/%s/compare/%s...%s\n' "$(github_commit_url "$FORK_REPO" "$fork_sha")" "$UPSTREAM" "$required_tag" "$synced"
   } >"$WORK/body.md"
-  open_pr "$branch" "chore(deps): bump $elem to $synced" "$WORK/body.md" false "$base_sha"
+  open_pr push_signed_commit "$branch" "chore(deps): bump $elem to $synced" "$WORK/body.md" false
 }
 
-# plan, synced, tag-gt and unsafe-modes only read state; the tests drive them.
+# plan, synced and tag-gt only read state; the tests drive them.
 main() {
   local cmd=${1:-}
   [ $# -gt 0 ] && shift
@@ -543,8 +471,7 @@ main() {
     plan) cmd_plan "$@" ;;
     synced) cmd_synced "$@" ;;
     tag-gt) tag_gt "$1" "$2" ;;
-    unsafe-modes) unsafe_modes "$1" "$2" ;;
-    *) die "usage: $0 sync|pin-bump|plan|synced|tag-gt|unsafe-modes" ;;
+    *) die "usage: $0 sync|pin-bump|plan|synced|tag-gt" ;;
   esac
 }
 

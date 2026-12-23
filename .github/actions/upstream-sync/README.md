@@ -5,11 +5,11 @@ Composite action that keeps a crypto-org-chain fork in step with its upstream pa
 - `mode: sync` cherry-picks (`-x`) the upstream commits missing from a fork branch and opens a PR. A conflict stops the run and opens a draft PR that lists the remaining commits, or an issue if the first commit conflicts. Merge these PRs with a merge commit or rebase, not squash.
 - `mode: pin-bump` opens a PR in a downstream repo (ethermint) that moves the `go.mod` require and replace lines to the newest upstream tag the fork already contains.
 
-Re-runs are safe: an open PR for the same tag or an older sync branch, or a closed (rejected) PR for the same tag, skips the run. The step summary and the `result` output say which case happened.
+Re-runs are safe. Any open PR into the base branch whose title names a tag of the series, or that this action opened, skips the run, and so does a closed (rejected) PR from this action for the same tag. The `result` output says which case happened, and the step summary also names the blocking PR.
 
 ## Setup
 
-Create a GitHub App installed on the fork with read and write on contents, pull requests, issues and workflows. Store its id and key as the secrets `APP_ID` and `APP_PRIVATE_KEY`. The app token is needed because `GITHUB_TOKEN` cannot trigger CI on the PR and cannot push workflow files. Commits are replayed through the GraphQL API so GitHub signs them as the app; commits that touch file modes or symlinks are force-pushed unsigned and the PR body says so.
+Create a GitHub App installed on the fork with read and write on contents, pull requests, issues and workflows. Store its id and key as the secrets `APP_ID` and `APP_PRIVATE_KEY`. The app token is needed because `GITHUB_TOKEN` cannot trigger CI on the PR and cannot push workflow files. Sync commits are pushed as picked: they keep their upstream authors and are unsigned, so the fork branch must not require signed commits. The single pin-bump commit is created through the GraphQL API, so GitHub signs it.
 
 Upstream commits that change `.github/workflows/` run on the sync branch with the fork's secrets before anyone reviews them. Keep `APP_ID` and `APP_PRIVATE_KEY` in an environment with required reviewers if that matters for the fork.
 

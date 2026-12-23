@@ -36,50 +36,22 @@ write_gh_stub() {
 printf '%s\n' "$*" >>"$GH_LOG"
 if [ "$1" = api ]; then
   shift
-  method=GET endpoint="" input="" ref="" sha=""
-  while [ $# -gt 0 ]; do
-    case $1 in
-      -X) method=$2; shift ;;
-      --input) input=$2; shift ;;
-      --jq) shift ;;
-      -f | -F) case $2 in ref=*) ref=${2#ref=} ;; sha=*) sha=${2#sha=} ;; esac; shift ;;
-      *) endpoint=$1 ;;
-    esac
-    shift
-  done
-  R=$GH_REMOTE
-  case "$method $endpoint" in
-    "POST repos/o/fork/git/refs")
-      if git --git-dir "$R" rev-parse -q --verify "$ref" >/dev/null; then echo "Reference already exists" >&2; exit 1; fi
-      git --git-dir "$R" update-ref "$ref" "$sha" ;;
-    "PATCH repos/o/fork/git/refs/heads/"*)
-      git --git-dir "$R" update-ref "refs/heads/${endpoint#repos/o/fork/git/refs/heads/}" "$sha" ;;
-    "GET graphql")
-      branch=$(jq -r .variables.input.branch.branchName "$input")
-      expected=$(jq -r .variables.input.expectedHeadOid "$input")
-      cur=$(git --git-dir "$R" rev-parse "refs/heads/$branch")
-      [ "$cur" = "$expected" ] || { echo "expectedHeadOid mismatch" >&2; exit 1; }
-      export GIT_INDEX_FILE="$R/fake-index"
-      rm -f "$GIT_INDEX_FILE"
-      git --git-dir "$R" --work-tree "$R" read-tree "$cur"
-      skip=${GH_CORRUPT:-0}
-      while IFS=$'\t' read -r path contents; do
-        if [ "$skip" = 1 ]; then skip=0; continue; fi
-        blob=$(printf '%s' "$contents" | base64 -d | git --git-dir "$R" hash-object -w --stdin)
-        git --git-dir "$R" --work-tree "$R" update-index --add --cacheinfo "100644,$blob,$path"
-      done < <(jq -r '.variables.input.fileChanges.additions[] | [.path, .contents] | @tsv' "$input")
-      while IFS= read -r path; do
-        git --git-dir "$R" --work-tree "$R" update-index --force-remove -- "$path"
-      done < <(jq -r '.variables.input.fileChanges.deletions[].path' "$input")
-      tree=$(git --git-dir "$R" write-tree)
-      msg=$(jq -r '.variables.input.message | .headline + "\n\n" + .body' "$input")
-      new=$(GIT_AUTHOR_NAME=app GIT_AUTHOR_EMAIL=app@example.com GIT_COMMITTER_NAME=app GIT_COMMITTER_EMAIL=app@example.com \
-        git --git-dir "$R" commit-tree "$tree" -p "$cur" -m "$msg")
-      git --git-dir "$R" update-ref "refs/heads/$branch" "$new"
-      rm -f "$GIT_INDEX_FILE"
-      echo "$new" ;;
-    *) echo "unexpected gh api call: $method $endpoint" >&2; exit 1 ;;
-  esac
+  [ "$1 $2" = "graphql --input" ] || { echo "unexpected gh api call: $*" >&2; exit 1; }
+  input=$3 R=$GH_REMOTE
+  branch=$(jq -r .variables.input.branch.branchName "$input")
+  cur=$(git --git-dir "$R" rev-parse "refs/heads/$branch")
+  [ "$cur" = "$(jq -r .variables.input.expectedHeadOid "$input")" ] || { echo "expectedHeadOid mismatch" >&2; exit 1; }
+  export GIT_INDEX_FILE="$R/fake-index"
+  git --git-dir "$R" read-tree "$cur"
+  while IFS=$'\t' read -r path contents; do
+    blob=$(printf '%s' "$contents" | base64 -d | git --git-dir "$R" hash-object -w --stdin)
+    git --git-dir "$R" update-index --add --cacheinfo "100644,$blob,$path"
+  done < <(jq -r '.variables.input.fileChanges.additions[] | [.path, .contents] | @tsv' "$input")
+  tree=$(git --git-dir "$R" write-tree)
+  new=$(GIT_AUTHOR_NAME=app GIT_COMMITTER_NAME=app \
+    git --git-dir "$R" commit-tree "$tree" -p "$cur" -m "$(jq -r .variables.input.message.headline "$input")")
+  git --git-dir "$R" update-ref "refs/heads/$branch" "$new"
+  echo "$tree"
   exit 0
 fi
 case "$1 ${2:-}" in
@@ -573,6 +545,7 @@ pin_world() { # fork-setup: ancestor | behind | picked ; required-version
   esac
   git init -q -b main "$C"
   printf 'module example.com/app\n\ngo 1.21\n\nrequire github.com/ethereum/go-ethereum %s\n\nreplace github.com/ethereum/go-ethereum => github.com/crypto-org-chain/go-ethereum v1.10.20-0.20261029080720-43022f1730ed\n' "$2" >"$C/go.mod"
+  : >"$C/go.sum"
   git -C "$C" add -A
   git -C "$C" -c user.name=x -c user.email=x@example.com commit -q -m init
 }
@@ -610,17 +583,29 @@ t_pin_bump_up_to_date_when_required_is_synced() {
   assert_eq "$(git -C "$C" rev-parse --abbrev-ref HEAD)" main "no branch is made"
 }
 
-t_pin_bump_publishes_signed_commit_without_bot_coauthor() {
+pin_publish() { # [VAR=value ...]
   pin_world behind v1.17.9
   git init -q --bare "$F"
   git -C "$C" remote add origin "$F"
   git -C "$C" push -q origin main
-  run_pin DRY_RUN=false
+  run_pin DRY_RUN=false "$@"
+}
+
+t_pin_bump_commit_is_created_by_the_api() {
+  local b=pin-bump/go-ethereum/v1.17.10
+  pin_publish POST_UPDATE='printf "changed" >>go.sum'
   assert_rc 0
   assert_out "result: opened"
-  local body
-  body=$(git --git-dir "$F" log -1 --format=%B "refs/heads/pin-bump/go-ethereum/v1.17.10")
-  case $body in *Co-authored-by*) fail "pin-bump commit credits a co-author: $body" ;; esac
+  assert_eq "$(git --git-dir "$F" log --format='%an: %B' "main..$b")" "app: chore(deps): bump go-ethereum to v1.17.10" "published commits"
+  assert_eq "$(git --git-dir "$F" diff --name-only main "$b" | tr '\n' ' ')" "go.mod go.sum " "published files"
+  assert_eq "$(git --git-dir "$F" rev-parse "$b^{tree}")" "$(git -C "$C" rev-parse 'HEAD^{tree}')" "published tree"
+}
+
+t_pin_bump_fails_when_the_api_commit_differs() {
+  pin_publish POST_UPDATE='chmod +x go.mod'
+  [ "$RC" != 0 ] || fail "a mode change the API cannot make must fail"
+  assert_out "differs from the local tree"
+  assert_not_log "pr create"
 }
 
 t_pin_bump_fails_when_fork_shares_no_history() {
@@ -691,93 +676,27 @@ t_validation_rejects_bad_inputs() {
   assert_out "fork-branch"
 }
 
-t_api_safety_flags_exec_bit_and_symlink() {
-  new_world
-  local base
-  base=$(git -C "$U" rev-parse HEAD)
-  ucommit plain.txt $'p\n' "plain" >/dev/null
-  printf '#!/bin/sh\n' >"$U/run.sh"
-  chmod +x "$U/run.sh"
-  git -C "$U" add run.sh
-  git -C "$U" commit -q -m "exec"
-  ln -s a.txt "$U/link"
-  git -C "$U" add link
-  git -C "$U" commit -q -m "symlink"
-  git -C "$U" rm -q a.txt
-  git -C "$U" commit -q -m "delete"
-  git -C "$U" commit -q --allow-empty -m "empty"
-  (cd "$U" && bash "$SCRIPT" unsafe-modes "$base" HEAD) >"$OUT" 2>&1
-  assert_eq "$(wc -l <"$OUT" | tr -d ' ')" 2 "number of unsafe changes"
-  assert_out $'run.sh\t000000\t100755'
-  assert_out $'link\t000000\t120000'
-  assert_not_out plain.txt
-  assert_not_out a.txt
-}
-
-t_unsafe_commit_is_pushed_unsigned_and_said_so() {
+t_sync_push_keeps_authors_and_replaces_a_stale_branch() {
   new_world
   fork_start
-  local f
-  for f in run.sh lint.sh; do
-    printf '#!/bin/sh\n' >"$U/$f"
-    chmod +x "$U/$f"
-    git -C "$U" add "$f"
-    git -C "$U" commit -q -m "add $f"
-  done
-  ucommit x.txt $'x\n' "u3" >/dev/null
+  ucommit a.txt $'changed\n' "u1" >/dev/null
+  ucommit new.txt $'new\n' $'u2\n\nbody paragraph' >/dev/null
   git -C "$U" tag v0.55.1
   finish_world
+  local b stale published
+  b=$(sync_branch v0.55.1)
+  stale=$(git --git-dir "$F" commit-tree "refs/heads/$BASE_BRANCH^{tree}" -m stale)
+  git --git-dir "$F" update-ref "refs/heads/$b" "$stale"
   run_sync DRY_RUN=false
   assert_rc 0
   assert_out "result: opened"
-  git --git-dir "$F" rev-parse --verify -q "refs/heads/$(sync_branch v0.55.1)" >/dev/null || fail "branch not pushed"
-  assert_log "pr create --repo o/fork --base $BASE_BRANCH --head $(sync_branch v0.55.1) --title chore: sync $BASE_BRANCH with upstream v0.55.1"
+  published="refs/heads/$BASE_BRANCH..refs/heads/$b"
+  assert_eq "$(git --git-dir "$F" rev-parse "refs/heads/$b")" "$(git -C "$W" rev-parse "$b")" "published head"
+  assert_eq "$(git --git-dir "$F" log --reverse --format='%s by %an <%ae>' "$published")" \
+    $'u1 by Upstream Dev <dev@upstream.example>\nu2 by Upstream Dev <dev@upstream.example>' "published commits"
+  assert_log "pr create --repo o/fork --base $BASE_BRANCH --head $b --title chore: sync $BASE_BRANCH with upstream v0.55.1"
   assert_not_log "--draft"
   assert_not_log "api"
-  grep -q "unsigned" "$GH_LOG.body" || fail "PR body does not say the commits are unsigned"
-  grep -q "run.sh" "$GH_LOG.body" || fail "PR body does not name the file"
-}
-
-signed_world() {
-  new_world
-  ucommit sub/old.txt $'old\n' "seed" >/dev/null
-  fork_start
-  ucommit a.txt $'changed\n' "u1 modify" >/dev/null
-  ucommit sub/dir/new.txt 'no trailing newline, café' $'u2 add\n\nbody paragraph' >/dev/null
-  git -C "$U" rm -q sub/old.txt
-  git -C "$U" commit -q -m "u3 delete"
-  git -C "$U" tag v0.55.1
-  finish_world
-}
-
-t_signed_publish_replays_commits_and_verifies_tree() {
-  signed_world
-  run_sync DRY_RUN=false
-  assert_rc 0
-  assert_out "result: opened"
-  local b
-  b=$(sync_branch v0.55.1)
-  assert_eq "$(git --git-dir "$F" rev-parse "refs/heads/$b^{tree}")" "$(git -C "$W" rev-parse "$b^{tree}")" "published tree"
-  assert_eq "$(git --git-dir "$F" rev-list --count "refs/heads/$BASE_BRANCH..refs/heads/$b")" 3 "published commits"
-  git --git-dir "$F" log --format=%B "refs/heads/$BASE_BRANCH..refs/heads/$b" | grep -q "Co-authored-by: Upstream Dev <dev@upstream.example>" || fail "co-author trailer missing"
-  git --git-dir "$F" log --format=%B "refs/heads/$BASE_BRANCH..refs/heads/$b" | grep -q "cherry picked from commit" || fail "cherry-pick trailer missing"
-  assert_log "pr create"
-  assert_not_log "--draft"
-  grep -q "not squash" "$GH_LOG.body" || fail "PR body lacks the merge advice"
-  grep -q "unsigned" "$GH_LOG.body" && fail "PR body wrongly says unsigned"
-  : >"$GH_LOG"
-  run_sync DRY_RUN=false
-  assert_out "result: opened"
-  assert_log "-X PATCH repos/o/fork/git/refs/heads/$b"
-  assert_eq "$(git --git-dir "$F" rev-parse "refs/heads/$b^{tree}")" "$(git -C "$W" rev-parse "$b^{tree}")" "republished tree"
-}
-
-t_signed_publish_fails_loudly_when_replay_is_unfaithful() {
-  signed_world
-  run_sync DRY_RUN=false GH_CORRUPT=1
-  [ "$RC" != 0 ] || fail "a corrupted replay must fail"
-  assert_out "differs from the local tree"
-  assert_not_log "pr create"
 }
 
 CASES=$(declare -F | awk '$3 ~ /^t_/ { print $3 }')
