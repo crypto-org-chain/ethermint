@@ -26,6 +26,8 @@ assert_out() { grep -qF -- "$1" "$OUT" || fail "output lacks: $1"; }
 assert_not_out() { ! grep -qF -- "$1" "$OUT" || fail "output unexpectedly has: $1"; }
 assert_log() { grep -qF -- "$1" "$GH_LOG" || fail "gh log lacks: $1"; }
 assert_not_log() { ! grep -qF -- "$1" "$GH_LOG" || fail "gh log unexpectedly has: $1"; }
+assert_body() { grep -qF -- "$1" "$GH_LOG.body" || fail "posted body lacks: $1"; }
+assert_not_body() { ! grep -qF -- "$1" "$GH_LOG.body" || fail "posted body unexpectedly has: $1"; }
 assert_eq() { [ "$1" = "$2" ] || fail "$3: got '$1', want '$2'"; }
 assert_rc() { assert_eq "$RC" "$1" "exit code"; }
 
@@ -250,12 +252,20 @@ t_clean_picks_keep_order_and_trailers() {
   assert_not_log "api"
 }
 
-t_commit_already_made_differently_is_dropped() {
+merge_sync_branch() { # tag
+  git -C "$W" checkout -q -B merged "origin/$BASE_BRANCH"
+  git -C "$W" merge -q --no-ff -m "merge sync" "$(sync_branch "$1")"
+  git -C "$W" push -q origin "merged:$BASE_BRANCH"
+  git -C "$W" fetch -q origin
+}
+
+t_commit_already_made_differently_is_recorded_once() {
   new_world
   fork_start
   local u1
   u1=$(ucommit a.txt $'2\n' "u1")
-  ucommit y.txt $'y\n' "u2" >/dev/null
+  # Changes the same line, so without a record u1 would conflict on the next run.
+  ucommit a.txt $'3\n' "u2" >/dev/null
   git -C "$U" tag v0.55.1
   printf 'more\n' >"$FW/more.txt"
   fcommit a.txt $'2\n' "f1 does the same and more" >/dev/null
@@ -264,9 +274,60 @@ t_commit_already_made_differently_is_dropped() {
   run_sync
   assert_out "already-present: 1"
   assert_out "picked: 1"
-  assert_eq "$(branch_subjects v0.55.1 | tr '\n' ' ')" "u2 " "only u2 is picked"
-  assert_out "1 commits were already present and dropped"
+  assert_eq "$(branch_subjects v0.55.1 | tr '\n' ' ')" "u1 u2 " "u1 is recorded"
+  assert_out "1 commits cherry-picked with \`-x\`, 1 kept as empty commits"
+  assert_out "1 commits change nothing here"
   assert_out "${u1:0:12}"
+  merge_sync_branch v0.55.1
+  run_sync
+  assert_out "current: v0.55.1"
+  assert_out "result: up-to-date"
+}
+
+t_only_present_commits_still_open_a_pr() {
+  new_world
+  fork_start
+  ucommit a.txt $'2\n' "u1" >/dev/null
+  git -C "$U" tag v0.55.1
+  printf 'more\n' >"$FW/more.txt"
+  fcommit a.txt $'2\n' "f1 does the same and more" >/dev/null
+  finish_world
+  run_sync DRY_RUN=false
+  assert_out "picked: 0"
+  assert_out "result: opened"
+  assert_log "pr create"
+  assert_body "0 commits cherry-picked with \`-x\`, 1 kept as empty commits"
+  assert_not_body "Picked commits"
+  assert_eq "$(git --git-dir "$F" log --format=%s "$BASE_BRANCH..$(sync_branch v0.55.1)")" "u1" "published record"
+}
+
+t_conflict_after_a_present_commit_opens_draft() {
+  new_world
+  fork_start
+  local u2
+  ucommit x.txt $'x\n' "u1" >/dev/null
+  u2=$(ucommit a.txt $'upstream\n' "u2")
+  git -C "$U" tag v0.55.1
+  printf 'x\n' >"$FW/x.txt"
+  fcommit a.txt $'fork\n' "f1 has u1 and conflicts with u2" >/dev/null
+  finish_world
+  run_sync
+  assert_out "already-present: 1"
+  assert_out "conflict: $u2"
+  assert_out "would-be: opened-draft"
+}
+
+t_union_resolution_that_changes_nothing_counts_as_present() {
+  new_world
+  fork_start
+  ucommit CHANGELOG.md $'# Changelog\n\nline\nentry\n' "u1" >/dev/null
+  git -C "$U" tag v0.55.1
+  fcommit CHANGELOG.md $'# Changelog\n\nline\nentry\nfork entry\n' "f1" >/dev/null
+  finish_world
+  run_sync
+  assert_out "union-resolved: 1"
+  assert_out "already-present: 1"
+  assert_out "picked: 0"
 }
 
 t_conflict_on_first_commit_files_issue() {
@@ -285,6 +346,7 @@ t_conflict_on_first_commit_files_issue() {
   run_sync DRY_RUN=false
   assert_out "result: issue"
   assert_log "issue create --repo o/fork --title upstream-sync: $BASE_BRANCH needs manual sync to v0.55.1"
+  assert_body "git cherry-pick -x --empty=keep $u1"
   : >"$GH_LOG"
   echo "[{\"number\":3,\"title\":\"upstream-sync: $BASE_BRANCH needs manual sync to v0.55.1\"}]" >"$GH_ISSUES"
   run_sync DRY_RUN=false
@@ -307,7 +369,7 @@ t_conflict_midway_opens_draft_with_remaining_list() {
   assert_out "conflict: $u2"
   assert_out "remaining: 2"
   assert_out "would-be: opened-draft"
-  assert_out "git cherry-pick -x $u2 $u3"
+  assert_out "git cherry-pick -x --empty=keep $u2 $u3"
   assert_eq "$(branch_subjects v0.55.1 | tr '\n' ' ')" "u1 " "only u1 is on the branch"
   run_sync DRY_RUN=false UPSTREAM_URL="file://$U"
   assert_out "result: opened-draft"
@@ -384,6 +446,9 @@ t_empty_upstream_commit_counts_as_present() {
   assert_out "already-present: 1"
   assert_out "conflict: none"
   assert_out "${empty:0:12}"
+  merge_sync_branch v0.55.1
+  run_sync
+  assert_out "result: up-to-date"
 }
 
 t_pick_failure_without_conflict_stops_the_run() {

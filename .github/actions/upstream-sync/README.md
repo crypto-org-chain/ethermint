@@ -2,10 +2,10 @@
 
 Composite action that keeps a crypto-org-chain fork in step with its upstream patch releases.
 
-- `mode: sync` cherry-picks (`-x`) the upstream commits missing from a fork branch and opens a PR. A conflict stops the run and opens a draft PR that lists the remaining commits, or an issue if the first commit conflicts. Merge these PRs with a merge commit or rebase, not squash.
+- `mode: sync` cherry-picks (`-x`) the upstream commits missing from a fork branch and opens a PR. A conflict stops the run and opens a draft PR that lists the remaining commits, or an issue if the first commit conflicts. A commit that changes nothing on the fork (already there in another form, or empty upstream) is kept as an empty commit, so its `(cherry picked from commit ...)` line marks it as done; a PR can hold only such commits. Merge these PRs with a merge commit: squash loses those lines, and a rebase may drop the empty commits.
 - `mode: pin-bump` opens a PR in a downstream repo (ethermint) that moves the `go.mod` require and replace lines to the newest upstream tag the fork already contains.
 
-Re-runs are safe. Any open PR into the base branch whose title names a tag of the series, or that this action opened, skips the run, and so does a closed (rejected) PR from this action for the same tag. The `result` output says which case happened, and the step summary also names the blocking PR.
+Re-runs are safe. Any open PR into the base branch whose title names a tag of the series, or that this action opened, skips the run, and so does a closed (rejected) PR from this action for the same tag. Closing a sync PR without merging it leaves that tag unsynced, so the pin bump waits for a later one. The `result` output says which case happened, and the step summary also names the blocking PR.
 
 ## Setup
 

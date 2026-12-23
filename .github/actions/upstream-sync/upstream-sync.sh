@@ -11,6 +11,9 @@ SERIES_RE='^v[0-9]+\.[0-9]+$'
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 CREATE_COMMIT_MUTATION='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { tree { oid } } } }'
 
+# Keeps a commit that changes nothing here as an empty one, so its "cherry picked from" line marks it as done.
+PICK=(git cherry-pick -x --empty=keep)
+
 : "${PRERELEASE:=false}"
 : "${DRY_RUN:=false}"
 : "${UNION_PATHS:=CHANGELOG.md */CHANGELOG.md}"
@@ -231,15 +234,14 @@ open_pr() { # publish-function branch title body-file draft
   emit "$kind" "$url"
 }
 
+note_pick() { # upstream-commit, just picked as HEAD
+  if git diff --quiet HEAD^ HEAD; then PRESENT+="$1"$'\n'; else APPLIED+="$1"$'\n'; fi
+}
+
 pick_one() { # upstream-commit
-  local c=$1 before paths attrs backup="" p pat ok=1 patterns
-  if git diff-tree --quiet "$c^" "$c"; then
-    PRESENT+="$c"$'\n'
-    return 0
-  fi
-  before=$(git rev-parse HEAD)
-  if git cherry-pick -x --empty=drop "$c" >/dev/null 2>"$WORK/pick.err"; then
-    if [ "$(git rev-parse HEAD)" = "$before" ]; then PRESENT+="$c"$'\n'; else APPLIED+="$c"$'\n'; fi
+  local c=$1 paths attrs backup="" p pat ok=1 patterns
+  if "${PICK[@]}" "$c" >/dev/null 2>"$WORK/pick.err"; then
+    note_pick "$c"
     return 0
   fi
   paths=$(git diff --name-only --diff-filter=U)
@@ -259,13 +261,13 @@ pick_one() { # upstream-commit
   mkdir -p "$(dirname "$attrs")"
   if [ -f "$attrs" ]; then backup=$(cat "$attrs"); fi
   while IFS= read -r p; do printf '/%s merge=union\n' "$p" >>"$attrs"; done <<<"$paths"
-  git cherry-pick -x --empty=drop "$c" >/dev/null 2>&1 || ok=0
+  "${PICK[@]}" "$c" >/dev/null 2>&1 || ok=0
   if [ -n "$backup" ]; then printf '%s\n' "$backup" >"$attrs"; else rm -f "$attrs"; fi
   if [ "$ok" = 0 ]; then
     git cherry-pick --abort >/dev/null 2>&1 || true
     return 1
   fi
-  APPLIED+="$c"$'\n'
+  note_pick "$c"
   UNION_RESOLVED+="$c $(printf '%s' "$paths" | tr '\n' ' ')"$'\n'
   return 0
 }
@@ -290,17 +292,18 @@ list_commits() { # shas: upstream commit links with untrusted subjects kept in c
   done <<<"$1"
 }
 
+remaining_command() { printf '%s %s' "${PICK[*]}" "$(printf '%s' "$REMAINING" | tr '\n' ' ' | sed 's/ $//')"; }
+
 write_sync_body() { # file
-  local n_applied n_present n_remaining remaining_args
+  local n_applied n_present n_remaining
   n_applied=$(count "$APPLIED")
   n_present=$(count "$PRESENT")
   n_remaining=$(count "$REMAINING")
-  remaining_args=$(printf '%s' "$REMAINING" | tr '\n' ' ')
   {
-    printf '### What\n\n- Sync `%s` with upstream `%s`: %s commits cherry-picked with `-x`.\n\n' "$BASE" "$LATEST" "$n_applied"
+    printf '### What\n\n- Sync `%s` with upstream `%s`: %s commits cherry-picked with `-x`, %s kept as empty commits.\n\n' "$BASE" "$LATEST" "$n_applied" "$n_present"
     printf '### Issue\n\n- `%s` published `%s`; this branch is on `%s`.\n' "$UPSTREAM" "$LATEST" "${CURRENT:-no series tag}"
     if [ "$n_present" -gt 0 ]; then
-      printf -- '- %s commits were already present and dropped:\n' "$n_present"
+      printf -- '- %s commits change nothing here and are kept as empty commits, so later runs count them as done:\n' "$n_present"
       list_commits "$PRESENT" | sed 's/^/  /'
     fi
     if [ -n "$UNION_RESOLVED" ]; then
@@ -315,12 +318,14 @@ write_sync_body() { # file
     fi
     printf '\n### Solution\n\n- Commits keep upstream order and carry the `(cherry picked from commit ...)` line.\n'
     if [ -n "$CONFLICT_SHA" ]; then
-      printf -- '- Finish by hand on this branch: `git cherry-pick -x %s`\n' "${remaining_args% }"
+      printf -- '- Finish by hand on this branch: `%s`\n' "$(remaining_command)"
     fi
-    printf -- '- Merge with a merge commit or rebase, not squash, so the trailers survive.\n\n'
-    printf '<details>\n<summary>Picked commits (%s)</summary>\n\n' "$n_applied"
-    list_commits "$APPLIED"
-    printf '\n</details>\n'
+    printf -- '- Merge with a merge commit, not squash or rebase, so every one of those lines survives.\n\n'
+    if [ "$n_applied" -gt 0 ]; then
+      printf '<details>\n<summary>Picked commits (%s)</summary>\n\n' "$n_applied"
+      list_commits "$APPLIED"
+      printf '\n</details>\n'
+    fi
   } >"$1"
 }
 
@@ -330,7 +335,7 @@ open_issue() {
     printf '`%s` published `%s` but the first pending commit does not apply to `%s`.\n\n' "$UPSTREAM" "$LATEST" "$BASE"
     printf -- '- Conflicting commit: %s\n' "$(code_span "$CONFLICT_SHA $(git log -1 --format=%s "$CONFLICT_SHA")")"
     printf -- '- Pending commits: %s\n\n' "$(count "$PENDING")"
-    printf 'Sync by hand with `git cherry-pick -x %s`, then merge with a merge commit or rebase.\n' "$(printf '%s' "$REMAINING" | tr '\n' ' ' | sed 's/ $//')"
+    printf 'Sync by hand with `%s`, then merge with a merge commit.\n' "$(remaining_command)"
   } >"$body"
   existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --json number,title --limit 200 |
     jq -r --arg t "$title" 'map(select(.title == $t)) | length')
@@ -403,12 +408,8 @@ cmd_sync() {
   git checkout -q -B "$branch" "$head"
   pick_all
   print_pick_summary
-  if [ -z "$APPLIED" ]; then
-    if [ -n "$CONFLICT_SHA" ]; then
-      open_issue
-    else
-      emit up-to-date "all pending commits already present"
-    fi
+  if [ -z "$APPLIED$PRESENT" ]; then
+    open_issue
     return 0
   fi
   write_sync_body "$WORK/body.md"
