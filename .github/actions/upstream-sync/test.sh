@@ -471,10 +471,11 @@ t_dedupe_against_existing_prs() {
   dedupe_case '[{"number":5,"state":"OPEN","headRefName":"human/fix","title":"chore: sync with upstream v0.55.1"}]' skipped-open-pr
   dedupe_case "[{\"number\":6,\"state\":\"OPEN\",\"headRefName\":\"$head/v0.55.0\",\"title\":\"old bot pr\"}]" skipped-open-pr
   dedupe_case "[{\"number\":7,\"state\":\"CLOSED\",\"headRefName\":\"$head/v0.55.1\",\"title\":\"rejected\"}]" skipped-rejected
-  dedupe_case '[{"number":8,"state":"OPEN","headRefName":"human/fix","title":"bump to v0.55.10"}]' dry-run
+  dedupe_case '[{"number":8,"state":"OPEN","headRefName":"human/fix","title":"bump to v0.55.0"}]' skipped-open-pr
   dedupe_case "[{\"number\":9,\"state\":\"MERGED\",\"headRefName\":\"$head/v0.55.1\",\"title\":\"merged\"}]" dry-run
   dedupe_case "[{\"number\":10,\"state\":\"CLOSED\",\"headRefName\":\"$head/v0.55.0\",\"title\":\"older rejected\"}]" dry-run
   dedupe_case "[{\"number\":11,\"state\":\"OPEN\",\"headRefName\":\"upstream-sync/$BASE_BRANCH-pos/v0.55.0\",\"title\":\"other base\"}]" dry-run
+  dedupe_case '[{"number":12,"state":"OPEN","headRefName":"human/fix","title":"bump to v0.56.1"}]' dry-run
   dedupe_case '[]' dry-run
 }
 
@@ -489,15 +490,31 @@ t_dedupe_stops_when_pr_list_fails() {
   assert_not_out "would-be:"
 }
 
-t_dedupe_title_matches_whole_tag_only() {
+t_dedupe_title_names_a_tag_of_the_series() {
   new_world
   fork_start
   ucommit x.txt $'x\n' "u1" >/dev/null
   git -C "$U" tag v0.55.10
   finish_world
-  dedupe_case '[{"number":5,"state":"OPEN","headRefName":"human/fix","title":"sync v0.55.1"}]' dry-run
-  dedupe_case '[{"number":5,"state":"OPEN","headRefName":"human/fix","title":"sync v0.55.10."}]' skipped-open-pr
-  dedupe_case '[{"number":5,"state":"OPEN","headRefName":"human/fix","title":"sync (v0.55.10)"}]' skipped-open-pr
+  local title
+  for title in "sync v0.55.1" "sync v0.55.10." "sync (v0.55.10)" "sync v0.55.2-rc.1"; do
+    dedupe_case "[{\"number\":5,\"state\":\"OPEN\",\"headRefName\":\"human/fix\",\"title\":\"$title\"}]" skipped-open-pr
+  done
+  for title in "sync v0.5.5" "sync v0.550.1" "sync v10.55.1" "sync store/v1.0.55.1" "work on v0.55.x"; do
+    dedupe_case "[{\"number\":5,\"state\":\"OPEN\",\"headRefName\":\"human/fix\",\"title\":\"$title\"}]" dry-run
+  done
+}
+
+t_summary_names_the_blocking_pr() {
+  new_world
+  fork_start
+  ucommit x.txt $'x\n' "u1" >/dev/null
+  git -C "$U" tag v0.55.1
+  finish_world
+  echo '[{"number":22,"state":"OPEN","headRefName":"human/fix","title":"sync v0.55.0"}]' >"$GH_PRS"
+  run_sync GITHUB_STEP_SUMMARY="$T/summary" GITHUB_OUTPUT="$T/output"
+  assert_eq "$(cat "$T/summary")" "- upstream-sync $BASE_BRANCH: skipped-open-pr v0.55.1, PR #22" "step summary"
+  assert_eq "$(cat "$T/output")" "result=skipped-open-pr" "action output"
 }
 
 t_tag_version_order() {
@@ -624,9 +641,9 @@ t_pin_bump_skips_rejected_pr_for_same_version() {
   assert_out "result: skipped-rejected"
 }
 
-t_pin_bump_skips_open_pr_for_same_version() {
+t_pin_bump_skips_open_pr_for_older_version() {
   pin_world ancestor v1.17.9
-  echo '[{"number":2,"state":"OPEN","headRefName":"human/geth","title":"chore(deps): bump go-ethereum to v1.17.11"}]' >"$GH_PRS"
+  echo '[{"number":2,"state":"OPEN","headRefName":"human/geth","title":"chore(deps): bump go-ethereum to v1.17.10"}]' >"$GH_PRS"
   run_pin
   assert_out "result: skipped-open-pr"
 }

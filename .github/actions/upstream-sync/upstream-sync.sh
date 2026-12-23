@@ -202,15 +202,17 @@ unsafe_modes() { # base head
   done
 }
 
-dedupe() { # repo base branch prefix tag
+# Prints "<result> PR #<number>" when an existing PR blocks a new one: any open PR for the series, or <branch> closed unmerged.
+blocking_pr() { # repo base branch prefix series
   local prs
   prs=$(gh pr list --repo "$1" --base "$2" --state all --json number,state,headRefName,title --limit 200)
-  jq -r --arg t "$5" --arg prefix "$4" --arg branch "$3" '
-    ($t | gsub("\\."; "\\.")) as $e
-    | if any(.[]; .state == "OPEN" and (.title | test("(^|[^0-9A-Za-z.])" + $e + "($|[^0-9A-Za-z_-]|\\.($|[^0-9]))"))) then "skipped-open-pr"
-      elif any(.[]; .state == "OPEN" and (.headRefName | startswith($prefix))) then "skipped-open-pr"
-      elif any(.[]; .state == "CLOSED" and .headRefName == $branch) then "skipped-rejected"
-      else "" end' <<<"$prs"
+  jq -r --arg branch "$3" --arg prefix "$4" --arg series "$5" '
+    ("(^|[^0-9A-Za-z.])" + ($series | gsub("\\."; "\\.")) + "\\.[0-9]") as $tag
+    | (map(select(.state == "OPEN" and ((.title | test($tag)) or (.headRefName | startswith($prefix))))) | first) as $open
+    | (map(select(.state == "CLOSED" and .headRefName == $branch)) | first) as $rejected
+    | if $open then "skipped-open-pr PR #\($open.number)"
+      elif $rejected then "skipped-rejected PR #\($rejected.number)"
+      else empty end' <<<"$prs"
 }
 
 github_commit_url() { printf 'https://github.com/%s/commit/%s' "$1" "$2"; }
@@ -450,7 +452,7 @@ cmd_sync() {
   validate_common
   make_work_dir
   setup_identity
-  local upstream_url="${UPSTREAM_URL:-https://github.com/$UPSTREAM.git}" head="refs/remotes/origin/$BASE" gitdir branch dedupe_result base_sha
+  local upstream_url="${UPSTREAM_URL:-https://github.com/$UPSTREAM.git}" head="refs/remotes/origin/$BASE" gitdir branch blocked base_sha
   if git remote get-url upstream >/dev/null 2>&1; then
     git remote set-url upstream "$upstream_url"
   else
@@ -467,9 +469,9 @@ cmd_sync() {
     return 0
   fi
   branch="upstream-sync/$BASE/$LATEST"
-  dedupe_result=$(dedupe "$GITHUB_REPOSITORY" "$BASE" "$branch" "upstream-sync/$BASE/" "$LATEST")
-  if [ -n "$dedupe_result" ]; then
-    emit "$dedupe_result" "$LATEST"
+  blocked=$(blocking_pr "$GITHUB_REPOSITORY" "$BASE" "$branch" "upstream-sync/$BASE/" "$SERIES")
+  if [ -n "$blocked" ]; then
+    emit "${blocked%% *}" "$LATEST, ${blocked#* }"
     return 0
   fi
   base_sha=$(git rev-parse "$head")
@@ -498,7 +500,7 @@ cmd_pin_bump() {
   validate_ref fork-branch "$FORK_BRANCH"
   validate_repo fork-repo "$FORK_REPO"
   [[ $MODULE =~ ^[A-Za-z0-9_.~/-]+$ ]] || die "module '$MODULE' has unexpected characters"
-  local elem="${MODULE##*/}" required required_tag synced fork_sha branch dedupe_result analysis base_sha dependency_files
+  local elem="${MODULE##*/}" required required_tag synced fork_sha branch blocked analysis base_sha dependency_files
   SUMMARY_LABEL="upstream-sync pin-bump $elem"
   make_work_dir
   setup_identity
@@ -519,9 +521,9 @@ cmd_pin_bump() {
     return 0
   fi
   branch="pin-bump/$elem/$synced"
-  dedupe_result=$(dedupe "$GITHUB_REPOSITORY" "$BASE" "$branch" "pin-bump/$elem/" "$synced")
-  if [ -n "$dedupe_result" ]; then
-    emit "$dedupe_result" "$synced"
+  blocked=$(blocking_pr "$GITHUB_REPOSITORY" "$BASE" "$branch" "pin-bump/$elem/" "$SERIES")
+  if [ -n "$blocked" ]; then
+    emit "${blocked%% *}" "$synced, ${blocked#* }"
     return 0
   fi
   base_sha=$(git rev-parse HEAD)
