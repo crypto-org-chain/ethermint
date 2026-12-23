@@ -138,30 +138,10 @@ pending_for() { # gitdir head tag
 
 is_ancestor() { git --git-dir="$1" merge-base --is-ancestor "$2" "$3"; }
 
-compute_plan() { # gitdir head series
-  local gitdir=$1 head=$2 series=$3 all rel t ancestors=""
-  LATEST="" CURRENT="" PENDING="" PLAN_STATUS="up-to-date"
-  all=$(series_tags "$gitdir" "$series" true)
-  rel=$(series_tags "$gitdir" "$series" "$PRERELEASE")
-  LATEST=$(printf '%s\n' "$rel" | tag_max)
-  [ -n "$LATEST" ] || return 0
-  while IFS= read -r t; do
-    if [ -n "$t" ] && is_ancestor "$gitdir" "refs/tags/$t" "$head"; then
-      ancestors+="$t"$'\n'
-    fi
-  done <<<"$all"
-  CURRENT=$(printf '%s' "$ancestors" | tag_max)
-  if [ -n "$CURRENT" ] && ! tag_gt "$LATEST" "$CURRENT"; then
-    return 0
-  fi
-  PENDING=$(pending_for "$gitdir" "$head" "$LATEST")
-  if [ -n "$PENDING" ]; then PLAN_STATUS="pending"; fi
-}
-
-# Highest release tag the fork already contains, by ancestry or by patch equivalence.
-synced_tag() { # gitdir head series
+# Highest tag of the series the fork already contains, by ancestry or with nothing left to pick.
+synced_tag() { # gitdir head series include-prerelease
   local t pending tags
-  tags=$(series_tags "$1" "$3" "$PRERELEASE" | tag_sort_desc)
+  tags=$(series_tags "$1" "$3" "$4" | tag_sort_desc)
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     if is_ancestor "$1" "refs/tags/$t" "$2"; then
@@ -174,6 +154,16 @@ synced_tag() { # gitdir head series
       return 0
     fi
   done <<<"$tags"
+}
+
+compute_plan() { # gitdir head series
+  PENDING="" PLAN_STATUS="up-to-date"
+  LATEST=$(series_tags "$1" "$3" "$PRERELEASE" | tag_max)
+  # Prerelease tags count here even when they are not followed: a fork on v1.2.3-rc.1 is ahead of v1.2.2.
+  CURRENT=$(synced_tag "$1" "$2" "$3" true)
+  if [ -z "$LATEST" ] || { [ -n "$CURRENT" ] && ! tag_gt "$LATEST" "$CURRENT"; }; then return 0; fi
+  PENDING=$(pending_for "$1" "$2" "$LATEST")
+  PLAN_STATUS="pending"
 }
 
 # Prints "<kind>\t<old mode>\t<new mode>\t<path>" per path changed by the commit.
@@ -444,7 +434,7 @@ cmd_plan() { # gitdir fork-ref series
 cmd_synced() { # gitdir fork-ref series
   [ $# -eq 3 ] || die "usage: synced <gitdir> <fork-ref> <series>"
   validate_series "$3"
-  synced_tag "$1" "$2" "$3"
+  synced_tag "$1" "$2" "$3" "$PRERELEASE"
 }
 
 cmd_sync() {
@@ -514,7 +504,7 @@ cmd_pin_bump() {
   required=$(go_mod_version "$MODULE")
   [ -n "$required" ] || die "go.mod does not require $MODULE"
   required_tag=${required%+incompatible}
-  synced=$(synced_tag "$analysis" refs/fork/head "$SERIES")
+  synced=$(synced_tag "$analysis" refs/fork/head "$SERIES" "$PRERELEASE")
   printf 'required: %s\nsynced: %s\nfork-head: %s\n' "$required" "${synced:-none}" "$fork_sha"
   if [ -z "$synced" ] || ! tag_gt "$synced" "$required_tag"; then
     emit up-to-date "${required}"

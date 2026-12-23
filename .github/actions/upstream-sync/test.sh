@@ -226,6 +226,25 @@ t_up_to_date_fork_on_prerelease_from_other_line() {
   assert_out "result: up-to-date"
 }
 
+t_current_is_the_last_picked_tag() {
+  new_world
+  git -C "$U" tag v0.55.0
+  fork_start
+  local u1
+  u1=$(ucommit x.txt $'x\n' "u1")
+  git -C "$U" tag v0.55.1
+  ucommit y.txt $'y\n' "u2" >/dev/null
+  git -C "$U" tag v0.55.2
+  fcommit f.txt $'fork\n' "f1" >/dev/null
+  git -C "$FW" fetch -q "$U" main
+  git -C "$FW" cherry-pick -x "$u1" >/dev/null
+  finish_world
+  run_sync
+  assert_out "current: v0.55.1"
+  assert_out "published \`v0.55.2\`; this branch is on \`v0.55.1\`"
+  assert_out "picked: 1"
+}
+
 t_clean_picks_keep_order_and_trailers() {
   new_world
   fork_start
