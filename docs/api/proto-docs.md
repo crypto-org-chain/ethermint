@@ -266,12 +266,12 @@ TraceConfig holds extra parameters to trace functions.
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
 | `tracer` | [string](#string) |  | custom javascript tracer |
-| `timeout` | [string](#string) |  | overrides the default timeout of 5 seconds for JavaScript-based tracing calls |
+| `timeout` | [string](#string) |  | overrides the default trace timeout of 5 seconds; values above 30 seconds are capped at 30 seconds. Predecessor replay and the traced tx each get this timeout |
 | `reexec` | [uint64](#uint64) |  | number of blocks the tracer is willing to go back |
 | `disable_stack` | [bool](#bool) |  | disable stack capture |
 | `disable_storage` | [bool](#bool) |  | disable storage capture |
 | `debug` | [bool](#bool) |  | print output during capture end |
-| `limit` | [int32](#int32) |  | maximum length of output, but zero means unlimited |
+| `limit` | [int32](#int32) |  | maximum length of output; zero or values above 256 MiB use the 256 MiB cap |
 | `overrides` | [ChainConfig](#ethermint.evm.v1.ChainConfig) |  | Chain overrides, can be used to execute a trace using future fork rules |
 | `enable_memory` | [bool](#bool) |  | enable memory capture |
 | `enable_return_data` | [bool](#bool) |  | enable return data capture |
