@@ -289,9 +289,9 @@ type TxPool interface {
 	GetTx(sender string, nonce uint64) (sdk.Tx, bool)
 }
 
-// PooledEthTx returns the single-msg eth tx pooled at tx's sender and nonce, for tx to replace. It
-// looks only in CheckTx and Simulate: ReCheck would find tx itself, and PrepareProposal holds the pool
-// lock. A pooled cosmos or batch tx at the nonce gives an invalid nonce, and a resend gives
+// PooledEthTx returns the eth msg pooled at the sender and nonce of tx, a single-msg eth tx, for tx to
+// replace. It looks only in CheckTx and Simulate: ReCheck would find tx itself, and PrepareProposal
+// holds the pool lock. A pooled cosmos tx at the nonce gives an invalid nonce, and a resend gives
 // ErrTxInMempoolCache (so it isn't re-gossiped); Simulate gets neither. Run after VerifyEthSig and
 // before the balance checks.
 func PooledEthTx(ctx sdk.Context, tx sdk.Tx, pool TxPool) (*evmtypes.MsgEthereumTx, error) {
@@ -302,18 +302,19 @@ func PooledEthTx(ctx sdk.Context, tx sdk.Tx, pool TxPool) (*evmtypes.MsgEthereum
 	if msg == nil {
 		return nil, nil
 	}
-	pooledTx, ok := pool.GetTx(msg.GetFrom().String(), msg.AsTransaction().Nonce())
+	from, nonce := msg.GetFrom(), msg.AsTransaction().Nonce()
+	pooledTx, ok := pool.GetTx(from.String(), nonce)
 	if !ok {
 		return nil, nil
 	}
-	pooled := singleEthMsg(pooledTx)
+	pooled := ethMsgAt(pooledTx, from, nonce)
 	if ctx.ExecMode() == sdk.ExecModeSimulate {
 		return pooled, nil
 	}
 	switch {
 	case pooled == nil:
 		return nil, errorsmod.Wrapf(errortypes.ErrInvalidSequence,
-			"invalid nonce; nonce %d is held by a pooled tx that an eth tx can't replace", msg.AsTransaction().Nonce())
+			"invalid nonce; nonce %d is held by a pooled tx that an eth tx can't replace", nonce)
 	case pooled.Hash() == msg.Hash():
 		return nil, errorsmod.Wrapf(errortypes.ErrTxInMempoolCache, "tx %s", msg.Hash())
 	}
@@ -386,21 +387,41 @@ func singleEthMsg(tx sdk.Tx) *evmtypes.MsgEthereumTx {
 	return msg
 }
 
+// ethMsgAt returns tx's eth msg from the given sender at nonce, or nil if it has none.
+func ethMsgAt(tx sdk.Tx, from sdk.AccAddress, nonce uint64) *evmtypes.MsgEthereumTx {
+	for _, m := range tx.GetMsgs() {
+		msg, ok := m.(*evmtypes.MsgEthereumTx)
+		if !ok || !msg.GetFrom().Equals(from) {
+			continue
+		}
+		if ethTx := msg.AsTransaction(); ethTx != nil && ethTx.Nonce() == nonce {
+			return msg
+		}
+	}
+	return nil
+}
+
 // EthTxReplacement returns the pool's TxReplacement rule to pair with TxPool: only a single-msg eth
-// tx replaces a pooled one, raising the fee cap and tip cap by feeBump percent, as in geth. Only the
-// fee cap must rise strictly, so a tip too small to bump may stay equal. Pool priority is ignored.
+// tx replaces, raising the fee cap and tip cap of the pooled eth msg at its nonce by feeBump percent, as
+// in geth. Only the fee cap must rise strictly, so a tip too small to bump may stay equal. Pool priority
+// is ignored. Replacing a batch drops its other msgs too, so the sender must resend those nonces.
 func EthTxReplacement(feeBump int64) func(op, np int64, oTx, nTx sdk.Tx) bool {
 	// big.Int, as 100+feeBump can overflow.
 	bump := new(big.Int).Add(hundred, big.NewInt(max(feeBump, 0)))
 	return func(_, _ int64, oTx, nTx sdk.Tx) bool {
-		oMsg, nMsg := singleEthMsg(oTx), singleEthMsg(nTx)
-		if oMsg == nil || nMsg == nil {
+		nMsg := singleEthMsg(nTx)
+		if nMsg == nil {
 			return false
 		}
-		o, n := oMsg.AsTransaction(), nMsg.AsTransaction()
-		if o == nil || n == nil {
+		n := nMsg.AsTransaction()
+		if n == nil {
 			return false
 		}
+		oMsg := ethMsgAt(oTx, nMsg.GetFrom(), n.Nonce())
+		if oMsg == nil {
+			return false
+		}
+		o := oMsg.AsTransaction()
 		oFeeCap, nFeeCap := o.GasFeeCap(), n.GasFeeCap()
 		return nFeeCap.Cmp(oFeeCap) > 0 &&
 			meetsBump(nFeeCap, oFeeCap, bump) &&

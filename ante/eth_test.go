@@ -156,10 +156,24 @@ func TestCheckAndSetEthSenderNonceTxPool(t *testing.T) {
 			expErr: errortypes.ErrInvalidSequence,
 		},
 		{
-			name:   "CheckTx: pooled multi-msg tx isn't replaced",
+			name:   "CheckTx: pooled batch is replaced at its first nonce",
+			seq:    2,
+			pool:   pooled(0, msgsTx{pooledMsg(addr, 0), pooledMsg(addr, 1)}),
+			tx:     msgsTx{ethMsg(addr, 0)},
+			expSeq: 2,
+		},
+		{
+			name:   "CheckTx: resending a tx of the pooled batch reports it as already pooled",
 			seq:    2,
 			pool:   pooled(0, msgsTx{ethMsg(addr, 0), ethMsg(addr, 1)}),
 			tx:     msgsTx{ethMsg(addr, 0)},
+			expErr: errortypes.ErrTxInMempoolCache,
+		},
+		{
+			name:   "CheckTx: a batch doesn't replace a pooled batch",
+			seq:    2,
+			pool:   pooled(0, msgsTx{pooledMsg(addr, 0), pooledMsg(addr, 1)}),
+			tx:     msgsTx{ethMsg(addr, 0), ethMsg(addr, 1)},
 			expErr: errortypes.ErrInvalidSequence,
 		},
 		{
@@ -308,6 +322,13 @@ func TestEthTxReplacement(t *testing.T) {
 	dynamic := func(feeCap, tip int64) msgsTx {
 		return msgsTx{evmtypes.NewTx(big.NewInt(1), 0, nil, nil, 21000, nil, big.NewInt(feeCap), big.NewInt(tip), nil, nil)}
 	}
+	from := func(sender []byte, tx msgsTx) msgsTx {
+		for _, msg := range tx {
+			msg.(*evmtypes.MsgEthereumTx).From = sender
+		}
+		return tx
+	}
+	a, b := tests.GenerateAddress().Bytes(), tests.GenerateAddress().Bytes()
 	legacy := func(gasPrice int64) msgsTx {
 		return msgsTx{evmtypes.NewTx(big.NewInt(1), 0, nil, nil, 21000, big.NewInt(gasPrice), nil, nil, nil, nil)}
 	}
@@ -331,7 +352,11 @@ func TestEthTxReplacement(t *testing.T) {
 		{"tip whose bump doesn't round to zero must rise", 10, dynamic(1000, 10), dynamic(1100, 10), false},
 		{"legacy gas price bumped", 10, legacy(1000), legacy(1100), true},
 		{"legacy gas price under the bump", 10, legacy(1000), legacy(1099), false},
-		{"batch is never replaced", 10, append(dynamic(1000, 100), ethMsg(nil, 1)), dynamic(9000, 900), false},
+		{"batch msg at the nonce bumped", 10, append(dynamic(1000, 100), ethMsg(nil, 1)), dynamic(1100, 110), true},
+		{"batch msg at the nonce under the bump", 10, append(dynamic(1000, 100), ethMsg(nil, 1)), dynamic(1099, 110), false},
+		{"batch msg at the nonce isn't the first", 10, append(msgsTx{ethMsg(nil, 1)}, dynamic(1000, 100)...), dynamic(1099, 110), false},
+		{"batch without the nonce", 10, msgsTx{ethMsg(nil, 1), ethMsg(nil, 2)}, dynamic(9000, 900), false},
+		{"pooled tx of another sender", 10, from(a, dynamic(1000, 100)), from(b, dynamic(9000, 900)), false},
 		{"batch never replaces", 10, dynamic(1000, 100), append(dynamic(9000, 900), ethMsg(nil, 1)), false},
 		{"cosmos tx is never replaced", 10, msgsTx{&banktypes.MsgSend{}}, dynamic(9000, 900), false},
 		{"cosmos tx never replaces", 10, dynamic(1000, 100), msgsTx{&banktypes.MsgSend{}}, false},

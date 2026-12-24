@@ -9,6 +9,7 @@ import (
 	"time"
 
 	errorsmod "cosmossdk.io/errors"
+	sdkmath "cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
@@ -295,42 +297,85 @@ func (suite *AnteTestSuite) TestEthTxReplacement() {
 
 // Each step runs the app's CheckTx, covering the ante, the pool insert and the error codes together.
 func (suite *AnteTestSuite) TestCheckTxEthTxReplacement() {
-	suite.SetupTest()
-	from := sdk.AccAddress(suite.priv.PubKey().Address().Bytes())
-	newTx := func(nonce uint64, gasPrice int64) sdk.Tx {
+	var from sdk.AccAddress // SetupTest generates a new key for each case
+	newMsg := func(nonce uint64, gasPrice int64) *evmtypes.MsgEthereumTx {
 		msg := evmtypes.NewTxContract(suite.app.EvmKeeper.ChainID(), nonce, big.NewInt(10), 100000, big.NewInt(gasPrice), nil, nil, nil, nil)
 		msg.From = from
-		return suite.CreateTestTx(msg, suite.priv, 1, false)
+		return msg
 	}
-	pooled, bumped := newTx(0, 1e10), newTx(0, 1.1e10)
+	newTx := func(nonce uint64, gasPrice int64) sdk.Tx {
+		return suite.CreateTestTx(newMsg(nonce, gasPrice), suite.priv, 1, false)
+	}
+	newBatch := func(gasPrice int64) sdk.Tx {
+		first, second := newMsg(0, gasPrice), newMsg(1, gasPrice)
+		builder := suite.CreateTestTxBuilder(first, suite.priv, 1, false)
+		suite.Require().NoError(second.Sign(suite.ethSigner, tests.NewSigner(suite.priv)))
+		suite.Require().NoError(builder.SetMsgs(first, second))
+		fee := new(big.Int).Add(first.GetFee(), second.GetFee())
+		builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.NewIntFromBigInt(fee))))
+		builder.SetGasLimit(first.GetGas() + second.GetGas())
+		return builder.GetTx()
+	}
+	// The pool holds the decoded tx, so compare by hash.
+	hashes := func(tx sdk.Tx) (hs []common.Hash) {
+		for _, msg := range tx.GetMsgs() {
+			hs = append(hs, msg.(*evmtypes.MsgEthereumTx).Hash())
+		}
+		return hs
+	}
 
-	for _, step := range []struct {
+	type step struct {
 		name   string
 		tx     sdk.Tx
 		expErr *errorsmod.Error // nil for success
 		expTx  sdk.Tx           // pooled at nonce 0 afterwards
+	}
+	for _, tc := range []struct {
+		name  string
+		steps func() []step
 	}{
-		{"admit", pooled, nil, pooled},
-		{"resend", pooled, errortypes.ErrTxInMempoolCache, pooled},
-		{"under the fee bump", newTx(0, 1.09e10), mempool.ErrTxReplacement, pooled},
-		{"fee bump replaces", bumped, nil, bumped},
-		// The replacement left the sequence at 1, so the next nonce is admitted.
-		{"next nonce", newTx(1, 1e10), nil, bumped},
+		{"single tx", func() []step {
+			pooled, bumped := newTx(0, 1e10), newTx(0, 1.1e10)
+			return []step{
+				{"admit", pooled, nil, pooled},
+				{"resend", pooled, errortypes.ErrTxInMempoolCache, pooled},
+				{"under the fee bump", newTx(0, 1.09e10), mempool.ErrTxReplacement, pooled},
+				{"batch doesn't replace", newBatch(2e10), errortypes.ErrInvalidSequence, pooled},
+				{"fee bump replaces", bumped, nil, bumped},
+				// The replacement left the sequence at 1, so the next nonce is admitted.
+				{"next nonce", newTx(1, 1e10), nil, bumped},
+			}
+		}},
+		{"batch", func() []step {
+			batch, bumped := newBatch(1e10), newTx(0, 1.1e10)
+			return []step{
+				{"admit", batch, nil, batch},
+				{"resend its first tx", newTx(0, 1e10), errortypes.ErrTxInMempoolCache, batch},
+				{"under the fee bump", newTx(0, 1.09e10), mempool.ErrTxReplacement, batch},
+				{"batch doesn't replace", newBatch(2e10), errortypes.ErrInvalidSequence, batch},
+				{"fee bump replaces", bumped, nil, bumped},
+			}
+		}},
 	} {
-		bz, err := suite.clientCtx.TxConfig.TxEncoder()(step.tx)
-		suite.Require().NoError(err)
-		res, err := suite.app.CheckTx(&abci.RequestCheckTx{Tx: bz, Type: abci.CheckTxType_New})
-		suite.Require().NoError(err)
-		if step.expErr == nil {
-			suite.Require().Equal(abci.CodeTypeOK, res.Code, "%s: %s", step.name, res.Log)
-		} else {
-			suite.Require().Equal(step.expErr.Codespace(), res.Codespace, "%s: %s", step.name, res.Log)
-			suite.Require().Equal(step.expErr.ABCICode(), res.Code, "%s: %s", step.name, res.Log)
-		}
-		// The pool holds the decoded tx, so compare by hash.
-		cur, ok := suite.txPool.GetTx(from.String(), 0)
-		suite.Require().True(ok, step.name)
-		suite.Require().Equal(step.expTx.GetMsgs()[0].(*evmtypes.MsgEthereumTx).Hash(), cur.GetMsgs()[0].(*evmtypes.MsgEthereumTx).Hash(), step.name)
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			from = sdk.AccAddress(suite.priv.PubKey().Address().Bytes())
+			for _, step := range tc.steps() {
+				bz, err := suite.clientCtx.TxConfig.TxEncoder()(step.tx)
+				suite.Require().NoError(err)
+				res, err := suite.app.CheckTx(&abci.RequestCheckTx{Tx: bz, Type: abci.CheckTxType_New})
+				suite.Require().NoError(err)
+				if step.expErr == nil {
+					suite.Require().Equal(abci.CodeTypeOK, res.Code, "%s: %s", step.name, res.Log)
+				} else {
+					suite.Require().Equal(step.expErr.Codespace(), res.Codespace, "%s: %s", step.name, res.Log)
+					suite.Require().Equal(step.expErr.ABCICode(), res.Code, "%s: %s", step.name, res.Log)
+				}
+				cur, ok := suite.txPool.GetTx(from.String(), 0)
+				suite.Require().True(ok, step.name)
+				suite.Require().Equal(hashes(step.expTx), hashes(cur), step.name)
+			}
+		})
 	}
 }
 
