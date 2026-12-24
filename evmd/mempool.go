@@ -19,6 +19,9 @@ import (
 // Known limit: CometBFT's flood mempool keeps the replaced tx, so a recheck can evict the replacement.
 const txReplacementFeeBump = 10
 
+// flagMempoolRecheck is the key of recheck in CometBFT's config.toml.
+const flagMempoolRecheck = "mempool.recheck"
+
 // setupMempoolAndProposalHandlers wires a PriorityNonceMempool and its
 // proposal handlers into the base app, so it's used for both CheckTx
 // admission and PrepareProposal/ProcessProposal.
@@ -42,9 +45,12 @@ func setupMempoolAndProposalHandlers(appOpts servertypes.AppOptions) func(*basea
 	}
 }
 
-// txPool returns the app mempool for eth tx replacement, or nil (not a typed nil) if the base app's
-// mempool can't look up a pooled tx.
-func (app *EthermintApp) txPool() evmante.TxPool {
+// txPool returns the app mempool for eth tx replacement, or nil (not a typed nil) if it can't look up a
+// pooled tx or CometBFT's recheck, on by default, is off.
+func (app *EthermintApp) txPool(appOpts servertypes.AppOptions) evmante.TxPool {
+	if recheck := appOpts.Get(flagMempoolRecheck); recheck != nil && !cast.ToBool(recheck) {
+		return nil
+	}
 	if pool, ok := app.Mempool().(mempool.TxLookupMempool); ok {
 		return pool
 	}

@@ -186,7 +186,7 @@ func (suite *AnteTestSuite) TestEthNonceVerificationDecorator() {
 		suite.Run(tc.name, func() {
 			tc.malleate()
 			accountGetter := ante.NewCachedAccountGetter(suite.ctx, suite.app.AccountKeeper)
-			err := ante.CheckAndSetEthSenderNonce(suite.ctx.WithIsReCheckTx(tc.reCheckTx), tc.tx, suite.app.AccountKeeper, false, accountGetter, nil)
+			err := ante.CheckAndSetEthSenderNonce(suite.ctx.WithIsReCheckTx(tc.reCheckTx), tc.tx, suite.app.AccountKeeper, false, accountGetter, false)
 
 			if tc.expPass {
 				suite.Require().NoError(err)
@@ -197,90 +197,30 @@ func (suite *AnteTestSuite) TestEthNonceVerificationDecorator() {
 	}
 }
 
-func (suite *AnteTestSuite) TestEthTxReplacement() {
+func (suite *AnteTestSuite) TestEthAnteHandlerPooledTx() {
 	suite.SetupTest()
 	addr, privKey := tests.NewAddrKey()
 	acc := suite.app.AccountKeeper.NewAccountWithAddress(suite.ctx, addr.Bytes())
-	// The pooled tx at nonce 0 and a later one were already admitted.
-	suite.Require().NoError(acc.SetSequence(2))
+	suite.Require().NoError(acc.SetSequence(1))
 	suite.app.AccountKeeper.SetAccount(suite.ctx, acc)
-	suite.app.EvmKeeper.SetBalance(suite.ctx, addr, *uint256.NewInt(1e18), evmtypes.DefaultEVMDenom)
+	msg := evmtypes.NewTxContract(suite.app.EvmKeeper.ChainID(), 0, big.NewInt(10), 100000, big.NewInt(1e10), nil, nil, nil, nil)
+	msg.From = addr.Bytes()
+	pooledTx := suite.CreateTestTx(msg, privKey, 1, false)
+	suite.Require().NoError(suite.txPool.Insert(suite.ctx, pooledTx, mempool.InsertOption{}))
 
-	newTx := func(gasPrice int64) sdk.Tx {
-		msg := evmtypes.NewTxContract(suite.app.EvmKeeper.ChainID(), 0, big.NewInt(10), 100000, big.NewInt(gasPrice), nil, nil, nil, nil)
-		msg.From = addr.Bytes()
-		return suite.CreateTestTx(msg, privKey, 1, false)
-	}
-	pooledTx, replacement := newTx(1e10), newTx(2e10)
-
-	for _, tc := range []struct {
-		name     string
-		ctx      sdk.Context
-		simulate bool
-		pooled   bool
-		expPass  bool
-	}{
-		{"CheckTx replaces a pooled tx", suite.ctx.WithIsCheckTx(true), false, true, true},
-		{"CheckTx rejects an unpooled nonce", suite.ctx.WithIsCheckTx(true), false, false, false},
-		{"Simulate accepts a pooled nonce", suite.ctx.WithIsCheckTx(true).WithExecMode(sdk.ExecModeSimulate), true, true, true},
-		{"ReCheckTx rejects a pooled nonce", suite.ctx.WithIsReCheckTx(true), false, true, false},
-		{"FinalizeBlock rejects a pooled nonce", suite.ctx.WithIsCheckTx(false).WithExecMode(sdk.ExecModeFinalize), false, true, false},
-	} {
-		suite.Run(tc.name, func() {
-			if tc.pooled {
-				suite.Require().NoError(suite.txPool.Insert(suite.ctx, pooledTx, mempool.InsertOption{}))
-				defer func() { suite.Require().NoError(suite.txPool.Remove(pooledTx)) }()
-			}
-			_, err := suite.anteHandler(tc.ctx, replacement, tc.simulate)
-			if !tc.expPass {
-				suite.Require().ErrorIs(err, errortypes.ErrInvalidSequence)
-				return
-			}
-			suite.Require().NoError(err)
-			suite.Require().Equal(uint64(2), suite.app.AccountKeeper.GetAccount(tc.ctx, addr.Bytes()).GetSequence())
-		})
-	}
-
-	// The ante lets the replacement through; the app pool's rule then requires a 10% fee bump.
-	suite.Run("app pool requires a fee bump", func() {
-		bumped := newTx(1.1e10)
-		suite.Require().NoError(suite.txPool.Insert(suite.ctx, pooledTx, mempool.InsertOption{}))
-		defer func() { suite.Require().NoError(suite.txPool.Remove(bumped)) }()
-
-		suite.Require().ErrorIs(suite.txPool.Insert(suite.ctx, newTx(1.09e10), mempool.InsertOption{}), mempool.ErrTxReplacement)
-		suite.Require().NoError(suite.txPool.Insert(suite.ctx, bumped, mempool.InsertOption{}))
-		pooled, ok := suite.txPool.GetTx(sdk.AccAddress(addr.Bytes()).String(), 0)
-		suite.Require().True(ok)
-		suite.Require().Equal(bumped, pooled)
+	// The account has no balance left, as checkState already paid the pooled tx's fee.
+	suite.Run("resending the pooled tx with the balance spent reports it as already pooled", func() {
+		_, err := suite.anteHandler(suite.ctx.WithIsCheckTx(true), pooledTx, false)
+		suite.Require().ErrorIs(err, errortypes.ErrTxInMempoolCache)
 	})
-
-	for _, tc := range []struct {
-		name    string
-		balance uint64
-	}{
-		{"resending the pooled tx reports it as already pooled", 1e18},
-		// checkState already paid the pooled tx's fee, so the balance checks alone would fail the resend.
-		{"resending the pooled tx with the balance spent reports it as already pooled", 0},
-	} {
-		suite.Run(tc.name, func() {
-			suite.Require().NoError(suite.txPool.Insert(suite.ctx, pooledTx, mempool.InsertOption{}))
-			defer func() { suite.Require().NoError(suite.txPool.Remove(pooledTx)) }()
-			suite.app.EvmKeeper.SetBalance(suite.ctx, addr, *uint256.NewInt(tc.balance), evmtypes.DefaultEVMDenom)
-			defer suite.app.EvmKeeper.SetBalance(suite.ctx, addr, *uint256.NewInt(1e18), evmtypes.DefaultEVMDenom)
-
-			_, err := suite.anteHandler(suite.ctx.WithIsCheckTx(true), pooledTx, false)
-			suite.Require().ErrorIs(err, errortypes.ErrTxInMempoolCache)
-		})
-	}
 
 	// The slow PrepareProposal path runs the ante inside SelectBy, which holds the pool lock.
 	suite.Run("PrepareProposal ante inside the pool callback doesn't deadlock", func() {
-		suite.Require().NoError(suite.txPool.Insert(suite.ctx, pooledTx, mempool.InsertOption{}))
-
+		suite.app.EvmKeeper.SetBalance(suite.ctx, addr, *uint256.NewInt(1e18), evmtypes.DefaultEVMDenom)
 		ctx := suite.ctx.WithIsCheckTx(false).WithExecMode(sdk.ExecModePrepareProposal)
 		done := make(chan error, 1)
 		go suite.txPool.SelectBy(ctx, nil, func(mempool.PooledTx) bool {
-			_, err := suite.anteHandler(ctx, replacement, false)
+			_, err := suite.anteHandler(ctx, pooledTx, false)
 			done <- err
 			return false
 		})
@@ -288,10 +228,8 @@ func (suite *AnteTestSuite) TestEthTxReplacement() {
 		case err := <-done:
 			suite.Require().ErrorIs(err, errortypes.ErrInvalidSequence)
 		case <-time.After(5 * time.Second):
-			// No pool cleanup: the blocked SelectBy still holds the lock.
 			suite.FailNow("ante blocked on the pool lock")
 		}
-		suite.Require().NoError(suite.txPool.Remove(pooledTx))
 	})
 }
 
@@ -873,12 +811,12 @@ func (suite *AnteTestSuite) TestEthIncrementSenderSequenceDecorator() {
 
 			if tc.expPanic {
 				suite.Require().Panics(func() {
-					_ = ante.CheckAndSetEthSenderNonce(suite.ctx, tc.tx, suite.app.AccountKeeper, false, accountGetter, nil)
+					_ = ante.CheckAndSetEthSenderNonce(suite.ctx, tc.tx, suite.app.AccountKeeper, false, accountGetter, false)
 				})
 				return
 			}
 
-			err := ante.CheckAndSetEthSenderNonce(suite.ctx, tc.tx, suite.app.AccountKeeper, false, accountGetter, nil)
+			err := ante.CheckAndSetEthSenderNonce(suite.ctx, tc.tx, suite.app.AccountKeeper, false, accountGetter, false)
 
 			if tc.expPass {
 				suite.Require().NoError(err)

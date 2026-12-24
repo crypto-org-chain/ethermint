@@ -58,8 +58,9 @@ type HandlerOptions struct {
 	// see #494, just for benchmark, don't turn on on production
 	UnsafeUnorderedTx bool
 
-	// TxPool enables eth tx replacement; a nil interface disables it, while a typed nil panics.
-	// The pool should use ante.EthTxReplacement.
+	// TxPool enables eth tx replacement; leave it nil if the pool isn't rechecked, as a stale entry would
+	// admit a used nonce. A typed nil panics. The pool must use ante.EthTxReplacement, or any resend
+	// replaces for free.
 	TxPool      evmante.TxPool
 	SenderCache *cache.SenderCache
 }
@@ -101,11 +102,8 @@ func newEthAnteHandler(options HandlerOptions) sdk.AnteHandler {
 			return ctx, errorsmod.Wrapf(errortypes.ErrInvalidType, "invalid transaction type %T, expected sdk.FeeTx", tx)
 		}
 
-		// The same signal PooledEthTx uses for Simulate.
-		if ctx.IsCheckTx() && !ctx.IsReCheckTx() && ctx.ExecMode() != sdk.ExecModeSimulate {
-			if err := evmante.CheckBatchTransaction(tx); err != nil {
-				return ctx, err
-			}
+		if err := evmante.CheckBatchTransaction(ctx, tx); err != nil {
+			return ctx, err
 		}
 
 		// We need to setup an empty gas config so that the gas is consistent with Ethereum.
@@ -131,7 +129,7 @@ func newEthAnteHandler(options HandlerOptions) sdk.AnteHandler {
 			return ctx, err
 		}
 
-		pooled, err := evmante.PooledEthTx(ctx, tx, options.TxPool)
+		replacing, err := evmante.ReplacesPooledEthTx(ctx, tx, options.TxPool)
 		if err != nil {
 			return ctx, err
 		}
@@ -157,7 +155,7 @@ func newEthAnteHandler(options HandlerOptions) sdk.AnteHandler {
 		}
 
 		if err := evmante.CheckAndSetEthSenderNonce(
-			ctx, tx, options.AccountKeeper, options.UnsafeUnorderedTx, accountGetter, pooled); err != nil {
+			ctx, tx, options.AccountKeeper, options.UnsafeUnorderedTx, accountGetter, replacing); err != nil {
 			return ctx, err
 		}
 

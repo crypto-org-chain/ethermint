@@ -681,7 +681,7 @@ func NewEthermintApp(
 	app.SetPreBlocker(app.PreBlocker)
 	app.SetBeginBlocker(app.BeginBlocker)
 	app.SetEndBlocker(app.EndBlocker)
-	app.setAnteHandler(txConfig, cast.ToInt(appOpts.Get(server.FlagMempoolMaxTxs)))
+	app.setAnteHandler(txConfig, appOpts)
 	app.setPostHandler()
 
 	// Validate protobuf service method annotations after module registration.
@@ -714,7 +714,7 @@ func NewEthermintApp(
 }
 
 // use Ethermint's custom AnteHandler
-func (app *EthermintApp) setAnteHandler(txConfig client.TxConfig, mempoolMaxTxs int) {
+func (app *EthermintApp) setAnteHandler(txConfig client.TxConfig, appOpts servertypes.AppOptions) {
 	anteHandler, err := ante.NewAnteHandler(ante.HandlerOptions{
 		AccountKeeper:          app.AccountKeeper,
 		BankKeeper:             app.BankKeeper,
@@ -733,8 +733,8 @@ func (app *EthermintApp) setAnteHandler(txConfig client.TxConfig, mempoolMaxTxs 
 			sdk.MsgTypeURL(&vestingtypes.MsgCreatePeriodicVestingAccount{}),
 		},
 		PendingTxListener: app.onPendingTx,
-		TxPool:            app.txPool(),
-		SenderCache:       cache.NewSenderCache(mempoolMaxTxs),
+		TxPool:            app.txPool(appOpts),
+		SenderCache:       cache.NewSenderCache(cast.ToInt(appOpts.Get(server.FlagMempoolMaxTxs))),
 	})
 	if err != nil {
 		panic(err)

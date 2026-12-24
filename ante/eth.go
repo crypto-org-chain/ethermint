@@ -260,9 +260,12 @@ func canTransfer(ctx sdk.Context, evmKeeper interfaces.EVMKeeper, denom string, 
 	return balance.ToBig().Cmp(amount) >= 0
 }
 
-// CheckBatchTransaction requires all eth msgs in tx to share a sender, as the pool keys a tx by its
-// first eth msg's sender only.
-func CheckBatchTransaction(tx sdk.Tx) error {
+// CheckBatchTransaction requires all eth msgs of a new tx to share a sender, as the pool keys a tx by its
+// first eth msg only. It checks only CheckTx admission, so it isn't consensus-breaking.
+func CheckBatchTransaction(ctx sdk.Context, tx sdk.Tx) error {
+	if !ctx.IsCheckTx() || ctx.IsReCheckTx() || ctx.ExecMode() == sdk.ExecModeSimulate {
+		return nil
+	}
 	var (
 		sender sdk.AccAddress
 		seen   bool
@@ -283,56 +286,52 @@ func CheckBatchTransaction(tx sdk.Tx) error {
 }
 
 // TxPool looks up a pooled tx by bech32 sender and nonce. It may take the pool lock, so don't call it
-// from a pool callback, such as the ante in PrepareProposal. Pair the pool with EthTxReplacement, or
-// any resend replaces for free. Unlike geth, a replacement must also afford the pooled tx's fee.
+// from a pool callback, such as the ante in PrepareProposal.
 type TxPool interface {
 	GetTx(sender string, nonce uint64) (sdk.Tx, bool)
 }
 
-// PooledEthTx returns the eth msg pooled at the sender and nonce of tx, a single-msg eth tx, for tx to
-// replace. It looks only in CheckTx and Simulate: ReCheck would find tx itself, and PrepareProposal
-// holds the pool lock. A pooled cosmos tx at the nonce gives an invalid nonce, and a resend gives
-// ErrTxInMempoolCache (so it isn't re-gossiped); Simulate gets neither. Run after VerifyEthSig and
-// before the balance checks.
-func PooledEthTx(ctx sdk.Context, tx sdk.Tx, pool TxPool) (*evmtypes.MsgEthereumTx, error) {
+// ReplacesPooledEthTx reports whether tx, a single-msg eth tx, is at the sender and nonce of a pooled eth
+// tx. It is false outside CheckTx and Simulate: ReCheck would find tx itself, and PrepareProposal holds
+// the pool lock. Run it before the balance checks, so a resend gives ErrTxInMempoolCache.
+func ReplacesPooledEthTx(ctx sdk.Context, tx sdk.Tx, pool TxPool) (bool, error) {
 	if pool == nil || !ctx.IsCheckTx() || ctx.IsReCheckTx() {
-		return nil, nil
+		return false, nil
 	}
-	msg := singleEthMsg(tx)
-	if msg == nil {
-		return nil, nil
+	msgs := tx.GetMsgs()
+	if len(msgs) != 1 {
+		return false, nil
 	}
-	from, nonce := msg.GetFrom(), msg.AsTransaction().Nonce()
-	pooledTx, ok := pool.GetTx(from.String(), nonce)
+	msg, ok := msgs[0].(*evmtypes.MsgEthereumTx)
 	if !ok {
-		return nil, nil
+		return false, nil
 	}
-	pooled := ethMsgAt(pooledTx, from, nonce)
+	ethTx := msg.AsTransaction()
+	pooledTx, ok := pool.GetTx(msg.GetFrom().String(), ethTx.Nonce())
+	if !ok {
+		return false, nil
+	}
+	pooled := firstEthTx(pooledTx)
 	if ctx.ExecMode() == sdk.ExecModeSimulate {
-		return pooled, nil
+		return pooled != nil, nil
 	}
 	switch {
 	case pooled == nil:
-		return nil, errorsmod.Wrapf(errortypes.ErrInvalidSequence,
-			"invalid nonce; nonce %d is held by a pooled tx that an eth tx can't replace", nonce)
-	case pooled.Hash() == msg.Hash():
-		return nil, errorsmod.Wrapf(errortypes.ErrTxInMempoolCache, "tx %s", msg.Hash())
+		return false, errorsmod.Wrapf(errortypes.ErrInvalidSequence,
+			"invalid nonce; nonce %d is held by a pooled tx that an eth tx can't replace", ethTx.Nonce())
+	case pooled.Hash() == ethTx.Hash():
+		return false, errorsmod.Wrapf(errortypes.ErrTxInMempoolCache, "tx %s", ethTx.Hash())
 	}
-	return pooled, nil
+	return true, nil
 }
 
 // CheckAndSetEthSenderNonce verifies each MsgEthereumTx nonce against the sender's sequence and increments it.
-// A tx replacing pooled (from PooledEthTx) skips both, leaving the pool's replacement rule to decide.
+// If replacing (see ReplacesPooledEthTx) it does neither, leaving the pool's replacement rule to decide.
 func CheckAndSetEthSenderNonce(
 	ctx sdk.Context, tx sdk.Tx, ak evmtypes.AccountKeeper, unsafeUnOrderedTx bool, accountGetter AccountGetter,
-	pooled *evmtypes.MsgEthereumTx,
+	replacing bool,
 ) error {
-	msgs := tx.GetMsgs()
-	// Re-check the shape so a misused pooled can't skip a batch's nonces.
-	if len(msgs) != 1 {
-		pooled = nil
-	}
-	for _, msg := range msgs {
+	for _, msg := range tx.GetMsgs() {
 		msgEthTx, ok := msg.(*evmtypes.MsgEthereumTx)
 		if !ok {
 			return errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid message type %T, expected %T", msg, (*evmtypes.MsgEthereumTx)(nil))
@@ -355,7 +354,7 @@ func CheckAndSetEthSenderNonce(
 		if !unsafeUnOrderedTx {
 			// The pooled tx already applied this nonce. After a Commit reset, bumping the sequence would
 			// consume a nonce the recheck still needs.
-			if pooled != nil && pooled.GetFrom().Equals(from) && pooled.AsTransaction().Nonce() == txNonce {
+			if replacing {
 				continue
 			}
 			if txNonce != expectedNonce {
@@ -377,62 +376,38 @@ func CheckAndSetEthSenderNonce(
 	return nil
 }
 
-// singleEthMsg returns tx's only msg if it is a MsgEthereumTx, the one shape that may replace a pooled tx.
-func singleEthMsg(tx sdk.Tx) *evmtypes.MsgEthereumTx {
+// firstEthTx returns the eth tx of tx's first msg, the one the pool keys tx by, or nil if it isn't one.
+func firstEthTx(tx sdk.Tx) *ethtypes.Transaction {
 	msgs := tx.GetMsgs()
-	if len(msgs) != 1 {
+	if len(msgs) == 0 {
 		return nil
 	}
-	msg, _ := msgs[0].(*evmtypes.MsgEthereumTx)
-	return msg
-}
-
-// ethMsgAt returns tx's eth msg from the given sender at nonce, or nil if it has none.
-func ethMsgAt(tx sdk.Tx, from sdk.AccAddress, nonce uint64) *evmtypes.MsgEthereumTx {
-	for _, m := range tx.GetMsgs() {
-		msg, ok := m.(*evmtypes.MsgEthereumTx)
-		if !ok || !msg.GetFrom().Equals(from) {
-			continue
-		}
-		if ethTx := msg.AsTransaction(); ethTx != nil && ethTx.Nonce() == nonce {
-			return msg
-		}
+	msg, ok := msgs[0].(*evmtypes.MsgEthereumTx)
+	if !ok {
+		return nil
 	}
-	return nil
+	return msg.AsTransaction()
 }
 
-// EthTxReplacement returns the pool's TxReplacement rule to pair with TxPool: only a single-msg eth
-// tx replaces, raising the fee cap and tip cap of the pooled eth msg at its nonce by feeBump percent, as
-// in geth. Only the fee cap must rise strictly, so a tip too small to bump may stay equal. Pool priority
-// is ignored. Replacing a batch drops its other msgs too, so the sender must resend those nonces.
+// EthTxReplacement returns the TxReplacement rule for the pool behind TxPool. As in geth, a single-msg eth
+// tx must raise the fee cap and tip cap at its nonce by feeBump percent; pool priority is ignored.
+// Replacing a batch drops its other msgs too, so the sender must resend those nonces.
 func EthTxReplacement(feeBump int64) func(op, np int64, oTx, nTx sdk.Tx) bool {
+	hundred := big.NewInt(100)
 	// big.Int, as 100+feeBump can overflow.
 	bump := new(big.Int).Add(hundred, big.NewInt(max(feeBump, 0)))
-	return func(_, _ int64, oTx, nTx sdk.Tx) bool {
-		nMsg := singleEthMsg(nTx)
-		if nMsg == nil {
-			return false
-		}
-		n := nMsg.AsTransaction()
-		if n == nil {
-			return false
-		}
-		oMsg := ethMsgAt(oTx, nMsg.GetFrom(), n.Nonce())
-		if oMsg == nil {
-			return false
-		}
-		o := oMsg.AsTransaction()
-		oFeeCap, nFeeCap := o.GasFeeCap(), n.GasFeeCap()
-		return nFeeCap.Cmp(oFeeCap) > 0 &&
-			meetsBump(nFeeCap, oFeeCap, bump) &&
-			meetsBump(n.GasTipCap(), o.GasTipCap(), bump)
+	meetsBump := func(n, o *big.Int) bool {
+		threshold := new(big.Int).Mul(o, bump)
+		return n.Cmp(threshold.Quo(threshold, hundred)) >= 0
 	}
-}
-
-var hundred = big.NewInt(100)
-
-// meetsBump reports whether n >= o*bump/100.
-func meetsBump(n, o, bump *big.Int) bool {
-	threshold := new(big.Int).Mul(o, bump)
-	return n.Cmp(threshold.Quo(threshold, hundred)) >= 0
+	return func(_, _ int64, oTx, nTx sdk.Tx) bool {
+		o, n := firstEthTx(oTx), firstEthTx(nTx)
+		if o == nil || n == nil || len(nTx.GetMsgs()) != 1 {
+			return false
+		}
+		// The fee cap must rise even if its bump rounds to zero; the tip may then stay equal.
+		return n.GasFeeCap().Cmp(o.GasFeeCap()) > 0 &&
+			meetsBump(n.GasFeeCap(), o.GasFeeCap()) &&
+			meetsBump(n.GasTipCap(), o.GasTipCap())
+	}
 }

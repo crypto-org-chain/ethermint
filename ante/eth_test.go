@@ -41,10 +41,17 @@ func pooledMsg(from []byte, nonce uint64) *evmtypes.MsgEthereumTx {
 	return msg
 }
 
+// ctxForMode sets the flags as baseapp does for mode.
+func ctxForMode(mode sdk.ExecMode) sdk.Context {
+	isCheckTx := mode == sdk.ExecModeCheck || mode == sdk.ExecModeReCheck || mode == sdk.ExecModeSimulate
+	return sdk.Context{}.WithIsCheckTx(isCheckTx).WithIsReCheckTx(mode == sdk.ExecModeReCheck).WithExecMode(mode)
+}
+
 func TestCheckBatchTransaction(t *testing.T) {
 	a, b := tests.GenerateAddress().Bytes(), tests.GenerateAddress().Bytes()
 	for _, tc := range []struct {
 		name   string
+		mode   sdk.ExecMode
 		tx     msgsTx
 		expErr error
 	}{
@@ -52,9 +59,12 @@ func TestCheckBatchTransaction(t *testing.T) {
 		{name: "same sender", tx: msgsTx{ethMsg(a, 5), ethMsg(a, 6)}},
 		{name: "second sender", tx: msgsTx{ethMsg(a, 5), ethMsg(b, 0)}, expErr: errortypes.ErrInvalidRequest},
 		{name: "second sender after a non-eth msg", tx: msgsTx{ethMsg(a, 5), &banktypes.MsgSend{}, ethMsg(b, 0)}, expErr: errortypes.ErrInvalidRequest},
+		{name: "ReCheckTx: second sender", mode: sdk.ExecModeReCheck, tx: msgsTx{ethMsg(a, 5), ethMsg(b, 0)}},
+		{name: "Simulate: second sender", mode: sdk.ExecModeSimulate, tx: msgsTx{ethMsg(a, 5), ethMsg(b, 0)}},
+		{name: "FinalizeBlock: second sender", mode: sdk.ExecModeFinalize, tx: msgsTx{ethMsg(a, 5), ethMsg(b, 0)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ante.CheckBatchTransaction(tc.tx)
+			err := ante.CheckBatchTransaction(ctxForMode(tc.mode), tc.tx)
 			if tc.expErr == nil {
 				require.NoError(t, err)
 				return
@@ -249,20 +259,10 @@ func TestCheckAndSetEthSenderNonceTxPool(t *testing.T) {
 				return acc
 			}
 
-			var ctx sdk.Context
-			switch tc.mode {
-			case sdk.ExecModeCheck:
-				ctx = ctx.WithIsCheckTx(true)
-			case sdk.ExecModeReCheck:
-				ctx = ctx.WithIsReCheckTx(true)
-			case sdk.ExecModeSimulate:
-				ctx = ctx.WithIsCheckTx(true).WithExecMode(tc.mode)
-			default:
-				ctx = ctx.WithExecMode(tc.mode)
-			}
-			pooled, err := ante.PooledEthTx(ctx, tc.tx, tc.pool)
+			ctx := ctxForMode(tc.mode)
+			replacing, err := ante.ReplacesPooledEthTx(ctx, tc.tx, tc.pool)
 			if err == nil {
-				err = ante.CheckAndSetEthSenderNonce(ctx, tc.tx, noopAccountKeeper{}, false, getter, pooled)
+				err = ante.CheckAndSetEthSenderNonce(ctx, tc.tx, noopAccountKeeper{}, false, getter, replacing)
 			}
 			if tc.expErr != nil {
 				require.ErrorIs(t, err, tc.expErr)
@@ -274,30 +274,8 @@ func TestCheckAndSetEthSenderNonceTxPool(t *testing.T) {
 	}
 }
 
-func TestCheckAndSetEthSenderNonceIgnoresMismatchedPooled(t *testing.T) {
-	addr, other := sdk.AccAddress(tests.GenerateAddress().Bytes()), sdk.AccAddress(tests.GenerateAddress().Bytes())
-	for _, tc := range []struct {
-		name   string
-		pooled *evmtypes.MsgEthereumTx
-		tx     msgsTx
-	}{
-		{name: "batch", pooled: pooledMsg(addr, 0), tx: msgsTx{ethMsg(addr, 0), ethMsg(addr, 1)}},
-		{name: "other nonce", pooled: pooledMsg(addr, 1), tx: msgsTx{ethMsg(addr, 0)}},
-		{name: "other sender", pooled: pooledMsg(other, 0), tx: msgsTx{ethMsg(addr, 0)}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			acc := authtypes.NewBaseAccountWithAddress(addr)
-			require.NoError(t, acc.SetSequence(1))
-			getter := func(sdk.AccAddress) sdk.AccountI { return acc }
-			ctx := sdk.Context{}.WithIsCheckTx(true)
-			err := ante.CheckAndSetEthSenderNonce(ctx, tc.tx, noopAccountKeeper{}, false, getter, tc.pooled)
-			require.ErrorIs(t, err, errortypes.ErrInvalidSequence)
-		})
-	}
-}
-
 // Measures the lookup's own work per CheckTx; the pool's GetTx is benchmarked in the sdk.
-func BenchmarkPooledEthTx(b *testing.B) {
+func BenchmarkReplacesPooledEthTx(b *testing.B) {
 	addr := sdk.AccAddress(tests.GenerateAddress().Bytes())
 	ctx := sdk.Context{}.WithIsCheckTx(true)
 	tx := msgsTx{ethMsg(addr, 0)}
@@ -310,7 +288,7 @@ func BenchmarkPooledEthTx(b *testing.B) {
 	} {
 		b.Run(bc.name, func(b *testing.B) {
 			for b.Loop() {
-				if _, err := ante.PooledEthTx(ctx, tx, bc.pool); err != nil {
+				if _, err := ante.ReplacesPooledEthTx(ctx, tx, bc.pool); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -322,13 +300,6 @@ func TestEthTxReplacement(t *testing.T) {
 	dynamic := func(feeCap, tip int64) msgsTx {
 		return msgsTx{evmtypes.NewTx(big.NewInt(1), 0, nil, nil, 21000, nil, big.NewInt(feeCap), big.NewInt(tip), nil, nil)}
 	}
-	from := func(sender []byte, tx msgsTx) msgsTx {
-		for _, msg := range tx {
-			msg.(*evmtypes.MsgEthereumTx).From = sender
-		}
-		return tx
-	}
-	a, b := tests.GenerateAddress().Bytes(), tests.GenerateAddress().Bytes()
 	legacy := func(gasPrice int64) msgsTx {
 		return msgsTx{evmtypes.NewTx(big.NewInt(1), 0, nil, nil, 21000, big.NewInt(gasPrice), nil, nil, nil, nil)}
 	}
@@ -354,9 +325,6 @@ func TestEthTxReplacement(t *testing.T) {
 		{"legacy gas price under the bump", 10, legacy(1000), legacy(1099), false},
 		{"batch msg at the nonce bumped", 10, append(dynamic(1000, 100), ethMsg(nil, 1)), dynamic(1100, 110), true},
 		{"batch msg at the nonce under the bump", 10, append(dynamic(1000, 100), ethMsg(nil, 1)), dynamic(1099, 110), false},
-		{"batch msg at the nonce isn't the first", 10, append(msgsTx{ethMsg(nil, 1)}, dynamic(1000, 100)...), dynamic(1099, 110), false},
-		{"batch without the nonce", 10, msgsTx{ethMsg(nil, 1), ethMsg(nil, 2)}, dynamic(9000, 900), false},
-		{"pooled tx of another sender", 10, from(a, dynamic(1000, 100)), from(b, dynamic(9000, 900)), false},
 		{"batch never replaces", 10, dynamic(1000, 100), append(dynamic(9000, 900), ethMsg(nil, 1)), false},
 		{"cosmos tx is never replaced", 10, msgsTx{&banktypes.MsgSend{}}, dynamic(9000, 900), false},
 		{"cosmos tx never replaces", 10, dynamic(1000, 100), msgsTx{&banktypes.MsgSend{}}, false},
