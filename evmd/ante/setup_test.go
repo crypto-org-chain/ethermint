@@ -4,14 +4,18 @@ import (
 	"math/big"
 	"time"
 
+	errorsmod "cosmossdk.io/errors"
+	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/cosmos/cosmos-sdk/client"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/evmos/ethermint/ante/interfaces"
 	"github.com/evmos/ethermint/tests"
 	evmtypes "github.com/evmos/ethermint/x/evm/types"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func (suite *AnteTestSuite) TestEthSetupContextDecorator() {
@@ -117,4 +121,72 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 		})
 	}
 	suite.evmParamsOption = nil
+}
+
+func (suite *AnteTestSuite) TestCheckTxCanonicalEthTx() {
+	unknownField := protowire.AppendTag(nil, 1024, protowire.BytesType)
+	unknownField = protowire.AppendBytes(unknownField, make([]byte, 100))
+
+	marshal := func(body *txtypes.TxBody) []byte {
+		bz, err := body.Marshal()
+		suite.Require().NoError(err)
+		return bz
+	}
+	for _, tc := range []struct {
+		name     string
+		malleate func(raw *txtypes.TxRaw, body *txtypes.TxBody)
+		expErr   *errorsmod.Error
+	}{
+		{"canonical", nil, nil},
+		{"unknown field in the body", func(raw *txtypes.TxRaw, _ *txtypes.TxBody) {
+			raw.BodyBytes = append(raw.BodyBytes, unknownField...)
+		}, errortypes.ErrInvalidRequest},
+		{"unknown field in the msg", func(raw *txtypes.TxRaw, body *txtypes.TxBody) {
+			body.Messages[0].Value = append(body.Messages[0].Value, unknownField...)
+			raw.BodyBytes = marshal(body)
+		}, errortypes.ErrInvalidRequest},
+		{"unknown field in the msg Any", func(raw *txtypes.TxRaw, body *txtypes.TxBody) {
+			body.Messages[0].XXX_unrecognized = unknownField
+			raw.BodyBytes = marshal(body)
+		}, errortypes.ErrInvalidRequest},
+		{"unknown field in the extension option", func(raw *txtypes.TxRaw, body *txtypes.TxBody) {
+			body.ExtensionOptions[0].Value = unknownField
+			raw.BodyBytes = marshal(body)
+		}, errortypes.ErrInvalidRequest},
+	} {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			msg := evmtypes.NewTxContract(suite.app.EvmKeeper.ChainID(), 0, big.NewInt(10), 100000, big.NewInt(1e10), nil, nil, nil, nil)
+			msg.From = suite.priv.PubKey().Address().Bytes()
+			bz, err := suite.clientCtx.TxConfig.TxEncoder()(suite.CreateTestTx(msg, suite.priv, 1, false))
+			suite.Require().NoError(err)
+			if tc.malleate != nil {
+				var (
+					raw  txtypes.TxRaw
+					body txtypes.TxBody
+				)
+				suite.Require().NoError(raw.Unmarshal(bz))
+				suite.Require().NoError(body.Unmarshal(raw.BodyBytes))
+				tc.malleate(&raw, &body)
+				bz, err = raw.Marshal()
+				suite.Require().NoError(err)
+			}
+
+			res, err := suite.app.CheckTx(&abci.RequestCheckTx{Tx: bz, Type: abci.CheckTxType_New})
+			suite.Require().NoError(err)
+			if tc.expErr == nil {
+				suite.Require().Equal(abci.CodeTypeOK, res.Code, res.Log)
+			} else {
+				suite.Require().Equal(tc.expErr.Codespace(), res.Codespace, res.Log)
+				suite.Require().Equal(tc.expErr.ABCICode(), res.Code, res.Log)
+			}
+
+			// A block may hold any encoding.
+			tx, err := suite.clientCtx.TxConfig.TxDecoder()(bz)
+			suite.Require().NoError(err)
+			evmParams := suite.app.EvmKeeper.GetParams(suite.ctx)
+			ctx := suite.ctx.WithIsCheckTx(false).WithExecMode(sdk.ExecModeFinalize).WithTxBytes(bz)
+			suite.Require().NoError(interfaces.ValidateEthBasic(ctx, tx, &evmParams, nil))
+		})
+	}
 }
