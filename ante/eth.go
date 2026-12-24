@@ -292,9 +292,9 @@ type TxPool interface {
 }
 
 // ReplacesPooledEthTx reports whether tx, a single-msg eth tx, is at the sender and nonce of a pooled eth
-// tx. It is false outside CheckTx and Simulate: ReCheck would find tx itself, and PrepareProposal holds
-// the pool lock. Run it after VerifyEthSig, as it trusts From, and before the balance checks, so a resend
-// gives ErrTxInMempoolCache.
+// tx. It is always false in ReCheck, which would find tx itself, and in block execution modes, as
+// PrepareProposal holds the pool lock. Run it after VerifyEthSig, as it trusts From, and before the
+// balance checks, so a resend gives ErrTxInMempoolCache.
 func ReplacesPooledEthTx(ctx sdk.Context, tx sdk.Tx, pool TxPool) (bool, error) {
 	if pool == nil || !ctx.IsCheckTx() || ctx.IsReCheckTx() {
 		return false, nil
@@ -327,8 +327,8 @@ func ReplacesPooledEthTx(ctx sdk.Context, tx sdk.Tx, pool TxPool) (bool, error) 
 }
 
 // CheckAndSetEthSenderNonce verifies each MsgEthereumTx nonce against the sender's sequence and increments it.
-// If replacing it does neither, leaving the pool's replacement rule to decide, so replacing must be the
-// result of ReplacesPooledEthTx for this ctx and tx.
+// When replacing is true it skips both, unless unsafeUnOrderedTx is set, and leaves the decision to the
+// pool's replacement rule, so replacing must be the result of ReplacesPooledEthTx for this ctx and tx.
 func CheckAndSetEthSenderNonce(
 	ctx sdk.Context, tx sdk.Tx, ak evmtypes.AccountKeeper, unsafeUnOrderedTx bool, accountGetter AccountGetter,
 	replacing bool,

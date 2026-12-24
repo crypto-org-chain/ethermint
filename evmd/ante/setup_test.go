@@ -5,7 +5,6 @@ import (
 	"time"
 
 	errorsmod "cosmossdk.io/errors"
-	sdkmath "cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/cosmos/cosmos-sdk/client"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
@@ -180,26 +179,13 @@ func (suite *AnteTestSuite) TestCheckTxCanonicalEthTx() {
 	} {
 		suite.Run(tc.name, func() {
 			suite.SetupTest()
-			var (
-				msgs   []sdk.Msg
-				feeAmt = new(big.Int)
-				gas    uint64
-			)
-			builder := suite.clientCtx.TxConfig.NewTxBuilder()
+			var msgs []*evmtypes.MsgEthereumTx
 			for _, txData := range tc.txs {
 				msg := evmtypes.NewTxWithData(txData)
 				msg.From = suite.priv.PubKey().Address().Bytes()
-				suite.Require().NoError(msg.Sign(suite.ethSigner, tests.NewSigner(suite.priv)))
-				_, err := msg.BuildTx(builder, evmtypes.DefaultEVMDenom)
-				suite.Require().NoError(err)
 				msgs = append(msgs, msg)
-				feeAmt.Add(feeAmt, msg.GetFee())
-				gas += msg.GetGas()
 			}
-			suite.Require().NoError(builder.SetMsgs(msgs...))
-			builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.NewIntFromBigInt(feeAmt))))
-			builder.SetGasLimit(gas)
-			bz, err := suite.clientCtx.TxConfig.TxEncoder()(builder.GetTx())
+			bz, err := suite.clientCtx.TxConfig.TxEncoder()(suite.createEthBatchTx(msgs...))
 			suite.Require().NoError(err)
 			if tc.malleate != nil {
 				var (

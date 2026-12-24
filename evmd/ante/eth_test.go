@@ -9,7 +9,6 @@ import (
 	"time"
 
 	errorsmod "cosmossdk.io/errors"
-	sdkmath "cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
@@ -245,14 +244,7 @@ func (suite *AnteTestSuite) TestCheckTxEthTxReplacement() {
 		return suite.CreateTestTx(newMsg(nonce, gasPrice), suite.priv, 1, false)
 	}
 	newBatch := func(gasPrice int64) sdk.Tx {
-		first, second := newMsg(0, gasPrice), newMsg(1, gasPrice)
-		builder := suite.CreateTestTxBuilder(first, suite.priv, 1, false)
-		suite.Require().NoError(second.Sign(suite.ethSigner, tests.NewSigner(suite.priv)))
-		suite.Require().NoError(builder.SetMsgs(first, second))
-		fee := new(big.Int).Add(first.GetFee(), second.GetFee())
-		builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.NewIntFromBigInt(fee))))
-		builder.SetGasLimit(first.GetGas() + second.GetGas())
-		return builder.GetTx()
+		return suite.createEthBatchTx(newMsg(0, gasPrice), newMsg(1, gasPrice))
 	}
 	// The pool holds the decoded tx, so compare by hash.
 	hashes := func(tx sdk.Tx) (hs []common.Hash) {

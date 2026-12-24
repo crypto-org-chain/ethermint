@@ -292,6 +292,26 @@ func (suite *AnteTestSuite) CreateTestTxBuilder(
 	return txBuilder
 }
 
+// createEthBatchTx signs msgs with suite.priv and wraps them in one tx.
+func (suite *AnteTestSuite) createEthBatchTx(msgs ...*evmtypes.MsgEthereumTx) sdk.Tx {
+	var (
+		sdkMsgs = make([]sdk.Msg, 0, len(msgs))
+		fee     = new(big.Int)
+		gas     uint64
+	)
+	builder := suite.CreateTestTxBuilder(msgs[0], suite.priv, 1, false)
+	for _, msg := range msgs {
+		suite.Require().NoError(msg.Sign(suite.ethSigner, tests.NewSigner(suite.priv)))
+		sdkMsgs = append(sdkMsgs, msg)
+		fee.Add(fee, msg.GetFee())
+		gas += msg.GetGas()
+	}
+	suite.Require().NoError(builder.SetMsgs(sdkMsgs...))
+	builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.NewIntFromBigInt(fee))))
+	builder.SetGasLimit(gas)
+	return builder.GetTx()
+}
+
 func (suite *AnteTestSuite) CreateTestCosmosTxBuilder(gasPrice sdkmath.Int, denom string, msgs ...sdk.Msg) client.TxBuilder {
 	txBuilder := suite.clientCtx.TxConfig.NewTxBuilder()
 
