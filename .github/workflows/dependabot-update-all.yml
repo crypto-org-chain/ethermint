@@ -1,61 +1,132 @@
-name: Dependabot Update All Go Modules
-on: pull_request_target
+name: Dependabot
+# Setup: APP_CLIENT_ID (the App's client ID, not its App ID) and APP_PRIVATE_KEY as Dependabot secrets,
+# for an App installed on this repo with contents write.
+# No `reopened`: Dependabot reopening a PR runs on a branch tip it did not push.
+on:
+  pull_request:
+    types: [opened, synchronize]
 
+# Writes use the GitHub App token below, so GITHUB_TOKEN stays read-only.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
-env:
-  PR_TITLE: ${{ github.event.pull_request.title }}
+# The default shell has no pipefail, which would let a failed git or API call pass.
+defaults:
+  run:
+    shell: bash
 
 jobs:
+  # Go branches only: a pull_request run uses the PR's own workflow file, so a bumped action pin would hold the key.
+  # Only Dependabot-triggered runs get Dependabot secrets; retry with @dependabot recreate, not a re-run.
   update-all:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     if: >
       github.actor == 'dependabot[bot]' &&
+      github.triggering_actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'develop' &&
       startsWith(github.event.pull_request.head.ref, 'dependabot/go_modules/')
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        id: meta
+      # develop's tree, never the PR's, so no PR code runs in this job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # A cache saved by another run on this PR could feed the go.sum the App commits.
+          cache: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          nix_path: nixpkgs=channel:nixos-26.11
+          extra_nix_config: |
+            access-tokens = github.com=${{ github.token }}
+      # Names from Dependabot's commit message, not the PR title, which a writer can edit. Versions from the
+      # PR's go.mod, since that message can list stale ones for grouped updates. No -u, so other modules
+      # rise only to the minimums the PR's dependencies require.
+      - name: Update Go modules
+        env:
+          DEPENDENCIES_JSON: ${{ steps.meta.outputs.updated-dependencies-json }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+          git show "$HEAD_SHA:go.mod" > "$RUNNER_TEMP/pr.go.mod"
+          pr_mod=$(go mod edit -json "$RUNNER_TEMP/pr.go.mod")
+          mods=$(jq -r --argjson pr "$pr_mod" '.[].dependencyName as $n | first($pr.Require[] | select(.Path == $n) | "\($n)@\(.Version)") // error("\($n) is not in the PR go.mod")' <<< "$DEPENDENCIES_JSON")
+          [ -n "$mods" ] || { echo "no updated dependencies" >&2; exit 1; }
+          while IFS= read -r mod; do
+            if ! [[ "$mod" =~ ^[A-Za-z0-9][A-Za-z0-9./_~-]*@v[0-9A-Za-z.+-]+$ ]]; then
+              echo "unexpected dependency '$mod'" >&2
+              exit 1
+            fi
+          done <<< "$mods"
+          mapfile -t mods <<< "$mods"
+          go get "${mods[@]}" 2>&1 | tee "$RUNNER_TEMP/go-get.log"
+          if grep '^go: downgraded ' "$RUNNER_TEMP/go-get.log"; then
+            echo "the update would downgrade a module" >&2
+            exit 1
+          fi
+          go mod tidy
+      - name: Update gomod2nix.toml
+        run: nix run -f ./nix gomod2nix
+      # Created after the go and nix steps, so none of them runs while the token exists.
       - name: Generate Token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app-token
         with:
-          app-id: "${{ secrets.APP_ID }}"
+          client-id: "${{ secrets.APP_CLIENT_ID }}"
           private-key: "${{ secrets.APP_PRIVATE_KEY }}"
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
-          token: "${{ steps.app-token.outputs.token }}"
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          check-latest: true
-      - name: Extract updated dependency
-        id: deps
-        run: |
-          # Parse Dependabot PR titles of the form:
-          #   build(deps): bump <module-path> from <x> to <y>
-          # Grouped PR titles (e.g. "bump the go_modules group across 1 directory")
-          # do not match and are handled by falling through to a tidy-only run.
-          name=$(echo "$PR_TITLE" | grep -oE 'bump [^ ]+' | head -1 | awk '{print $2}' || true)
-          version=$(echo "$PR_TITLE" | grep -oE 'to [0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}' || true)
-          if [[ -z "$name" || -z "$version" ]]; then
-            echo "Grouped or unparseable PR title; skipping single-dep update."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            {
-              echo "name=$name"
-              echo "version=$version"
-              echo "skip=false"
-            } >> "$GITHUB_OUTPUT"
-          fi
-      - name: Update all Go modules
-        if: steps.deps.outputs.skip != 'true'
-        run: ./scripts/go-update-dep-all.sh ${{ format('{0}@v{1}', steps.deps.outputs.name, steps.deps.outputs.version) }}
-      - name: Tidy all Go modules
-        run: ./scripts/go-mod-tidy-all.sh
+          permission-contents: write
+      # An API commit is signed by GitHub, as develop's rules require; it fails if anyone pushed after Dependabot.
+      # [dependabot skip] lets Dependabot force-push over this commit, so it keeps rebasing the PR.
       - name: Commit changes
-        uses: EndBug/add-and-commit@v11
-        with:
-          default_author: user_info
-          message: "${{ github.event.pull_request.title }} for all modules"
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          git add -A
+          git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+          tmp=$(mktemp -d)
+          : > "$tmp/additions.jsonl"
+          : > "$tmp/deletions.jsonl"
+          # Of the files changed here, only those whose content differs from the PR head.
+          git diff --cached --name-only -z --no-renames |
+            xargs -0 -r git diff --cached --name-status -z --no-renames "$HEAD_SHA" -- |
+            while IFS= read -r -d '' status && IFS= read -r -d '' f; do
+              if [ "$status" = D ]; then
+                jq -nc --arg path "$f" '{path: $path}' >> "$tmp/deletions.jsonl"
+                continue
+              fi
+              base64 < "$f" | tr -d '\n' > "$tmp/content"
+              jq -nc --arg path "$f" --rawfile contents "$tmp/content" '{path: $path, contents: $contents}' >> "$tmp/additions.jsonl"
+            done
+          if [ ! -s "$tmp/additions.jsonl" ] && [ ! -s "$tmp/deletions.jsonl" ]; then
+            echo "PR head already matches the update"
+            exit 0
+          fi
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg branch "$GITHUB_HEAD_REF" \
+            --arg head "$HEAD_SHA" \
+            --arg msg "$PR_TITLE, go mod tidy and gomod2nix [dependabot skip]" \
+            --slurpfile additions "$tmp/additions.jsonl" \
+            --slurpfile deletions "$tmp/deletions.jsonl" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }",
+              variables: { input: {
+                branch: { repositoryNameWithOwner: $repo, branchName: $branch },
+                expectedHeadOid: $head,
+                message: { headline: $msg },
+                fileChanges: { additions: $additions, deletions: $deletions }
+              } }
+            }' > "$tmp/request.json"
+          gh api graphql --input "$tmp/request.json" --jq '.data.createCommitOnBranch.commit.url'

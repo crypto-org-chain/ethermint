@@ -155,6 +155,11 @@ func (sim *Simulator) processBlock(
 	if err := block.StateOverrides.Apply(sim.state, precompiles); err != nil {
 		return nil, nil, nil, err
 	}
+	// Like geth, store the parent hash in the EIP-2935 contract after the overrides, using the hash BLOCKHASH returns.
+	if len(sim.state.GetCode(params.HistoryStorageAddress)) > 0 {
+		parentNum := parent.Number.Uint64()
+		sim.state.SetState(params.HistoryStorageAddress, sim.keeper.historySlot(ctx, parentNum), blockCtx.GetHash(parentNum))
+	}
 	remainingBlockGas := blockCtx.GasLimit
 
 	// Create tracer and VM config
@@ -678,7 +683,7 @@ func (sim *Simulator) makeHeaders(blocks []rpctypes.SimBlock) ([]*ethtypes.Heade
 // then falls back to the keeper's historical block hashes.
 // The base block hash is handled specially: keeperGetHash's range check excludes
 // num64 >= upper (upper = ctx.BlockHeight() = base block), so we call GetHeaderHash
-// directly, which reads from the store (populated by BeginBlock's SetHeaderHash).
+// directly, which reads the base block's hash stored by its EndBlock.
 func (sim *Simulator) getHashFn(ctx sdk.Context, prevHeaders []*ethtypes.Header) vm.GetHashFunc {
 	keeperGetHash := sim.keeper.GetHashFn(ctx, sim.keeper.GetParams(ctx).HeaderHashNum)
 	baseNum := sim.base.Number.Uint64()
