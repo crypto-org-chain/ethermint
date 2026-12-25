@@ -16,6 +16,7 @@ import (
 
 	"cosmossdk.io/log/v2"
 	coretypes "github.com/cometbft/cometbft/rpc/core/types"
+	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/gorilla/websocket"
@@ -25,6 +26,7 @@ import (
 	rpcfilters "github.com/evmos/ethermint/rpc/namespaces/ethereum/eth/filters"
 	"github.com/evmos/ethermint/rpc/stream"
 	"github.com/evmos/ethermint/rpc/types"
+	"github.com/evmos/ethermint/server/config"
 )
 
 func TestIsOriginAllowed(t *testing.T) {
@@ -169,16 +171,12 @@ func TestReadLoop_BatchRejectsSyncSend(t *testing.T) {
 	}))
 	defer rpcSrv.Close()
 
-	srv := httptest.NewServer(&websocketsServer{
-		rpcAddr:          strings.TrimPrefix(rpcSrv.URL, "http://"),
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      map[string]struct{}{"eth": {}},
-	})
+	s := newTestServer(nil)
+	s.rpcAddr = strings.TrimPrefix(rpcSrv.URL, "http://")
+	srv := httptest.NewServer(s)
 	defer srv.Close()
 
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 	require.NoError(t, err)
 	defer conn.Close()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -300,16 +298,13 @@ func TestReadLoop_RoutesOnCheckedMethod(t *testing.T) {
 	}))
 	defer rpcSrv.Close()
 
-	srv := httptest.NewServer(&websocketsServer{
-		rpcAddr:          strings.TrimPrefix(rpcSrv.URL, "http://"),
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      buildAllowedAPIs([]string{"net"}),
-	})
+	s := newTestServer(nil)
+	s.rpcAddr = strings.TrimPrefix(rpcSrv.URL, "http://")
+	s.allowedAPIs = buildAllowedAPIs([]string{"net"})
+	srv := httptest.NewServer(s)
 	defer srv.Close()
 
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 	require.NoError(t, err)
 	defer conn.Close()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -416,7 +411,7 @@ func dialTestWS(t *testing.T, s *websocketsServer) *websocket.Conn {
 	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -424,12 +419,7 @@ func dialTestWS(t *testing.T, s *websocketsServer) *websocket.Conn {
 }
 
 func TestReadLoop_IgnoredDuplicateMethodKeepsRouting(t *testing.T) {
-	conn := dialTestWS(t, &websocketsServer{
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      buildAllowedAPIs([]string{"eth"}),
-	})
+	conn := dialTestWS(t, newTestServer(nil))
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage,
 		[]byte(`{"jsonrpc":"2.0","id":9,"method":"eth_unsubscribe","params":["0x1"],"method":0}`)))
 	var res struct {
@@ -443,13 +433,7 @@ func TestReadLoop_IgnoredDuplicateMethodKeepsRouting(t *testing.T) {
 }
 
 func TestReadLoop_BatchForwardFailureStillAnswersRejections(t *testing.T) {
-	conn := dialTestWS(t, &websocketsServer{
-		rpcAddr:          "127.0.0.1:1",
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      buildAllowedAPIs([]string{"eth"}),
-	})
+	conn := dialTestWS(t, newTestServer(nil))
 	require.NoError(t, conn.WriteJSON([]map[string]interface{}{
 		{"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber"},
 		{"jsonrpc": "2.0", "id": 2, "method": _methodEthSendRawTransactionSync, "params": []interface{}{"0x00"}},
@@ -503,10 +487,8 @@ func TestWebsocketsServerStartBindError(t *testing.T) {
 	})
 
 	t.Run("successful bind returns nil", func(t *testing.T) {
-		s := &websocketsServer{
-			wsAddr: "127.0.0.1:0", // ephemeral free port
-			logger: log.NewNopLogger(),
-		}
+		s := newTestServer(nil)
+		s.wsAddr = "127.0.0.1:0" // ephemeral free port
 		require.NoError(t, s.Start())
 		// Stop() unwinds the serve goroutine so it doesn't leak
 		t.Cleanup(func() {
@@ -616,7 +598,6 @@ func TestReadLoop_ErrorResponses(t *testing.T) {
 			"invalid parameters", errCodeInvalidRequest, "6",
 		},
 		{
-			// rpcAddr is unset, so forwarding to the HTTP server fails
 			"forwarded method fails",
 			map[string]interface{}{"jsonrpc": "2.0", "id": 8, "method": "eth_blockNumber", "params": []interface{}{}},
 			"Could not perform request", errCodeInvalidRequest, "8",
@@ -629,17 +610,12 @@ func TestReadLoop_ErrorResponses(t *testing.T) {
 	}
 
 	// events nil: validation must reject before subscribing
-	srv := httptest.NewServer(&websocketsServer{
-		api:              &pubSubAPI{logger: log.NewNopLogger()},
-		logger:           log.NewNopLogger(),
-		wsOriginAllowAll: true,
-		allowedAPIs:      map[string]struct{}{"eth": {}},
-	})
+	srv := httptest.NewServer(newTestServer(nil))
 	defer srv.Close()
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
 			require.NoError(t, err)
 			defer conn.Close()
 
@@ -706,4 +682,18 @@ func TestBigID(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func newTestServer(events *stream.RPCStream) *websocketsServer {
+	cfg := config.DefaultConfig()
+	cfg.JSONRPC.API = []string{"eth"}
+	s := NewWebsocketsServer(context.Background(), client.Context{}, log.NewNopLogger(), events, cfg).(*websocketsServer)
+	s.wsOriginAllowAll = true
+	// Nothing listens on port 1, so forwarding fails unless a test points rpcAddr at a backend.
+	s.rpcAddr = "127.0.0.1:1"
+	return s
+}
+
+func wsURL(srv *httptest.Server) string {
+	return "ws" + strings.TrimPrefix(srv.URL, "http")
 }

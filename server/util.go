@@ -23,11 +23,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/evmos/ethermint/rpc"
 	"github.com/evmos/ethermint/server/config"
 	"github.com/gorilla/mux"
 	"github.com/improbable-eng/grpc-web/go/grpcweb"
 	"github.com/spf13/cobra"
-	"golang.org/x/net/netutil"
 	"golang.org/x/sync/errgroup"
 
 	sdkserver "github.com/cosmos/cosmos-sdk/server"
@@ -106,14 +106,7 @@ func Listen(addr string, config *config.Config) (net.Listener, error) {
 	if addr == "" {
 		addr = ":http"
 	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	if config.JSONRPC.MaxOpenConnections > 0 {
-		ln = netutil.LimitListener(ln, config.JSONRPC.MaxOpenConnections)
-	}
-	return ln, err
+	return rpc.Listen(addr, config.JSONRPC.MaxOpenConnections)
 }
 
 // ListenForQuitSignals listens for SIGINT and SIGTERM. When a signal is received,

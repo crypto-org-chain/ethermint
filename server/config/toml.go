@@ -102,7 +102,7 @@ batch-response-max-size = {{ .JSONRPC.BatchResponseMaxSize }}
 allow-unprotected-txs = {{ .JSONRPC.AllowUnprotectedTxs }}
 
 # MaxOpenConnections sets the maximum number of simultaneous connections
-# for the server listener.
+# for each of the HTTP and websocket server listeners.
 max-open-connections = {{ .JSONRPC.MaxOpenConnections }}
 
 # EnableIndexer enables the custom transaction indexer for the EVM (ethereum transactions).

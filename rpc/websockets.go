@@ -113,6 +113,10 @@ type websocketsServer struct {
 	httpSrv  *http.Server
 
 	readHeaderTimeout time.Duration
+	maxOpenConns      int
+	proxy             *http.Client
+	writeTimeout      time.Duration
+	pingInterval      time.Duration
 
 	wsOriginAllowAll bool
 	wsOrigins        map[string]struct{}
@@ -139,6 +143,10 @@ func NewWebsocketsServer(
 		api:               newPubSubAPI(ctx, clientCtx, logger, stream),
 		logger:            logger,
 		readHeaderTimeout: cfg.JSONRPC.HTTPTimeout,
+		maxOpenConns:      cfg.JSONRPC.MaxOpenConnections,
+		proxy:             newProxyClient(cfg.JSONRPC.HTTPTimeout, cfg.JSONRPC.MaxOpenConnections),
+		writeTimeout:      wsWriteTimeout,
+		pingInterval:      wsPingInterval,
 		wsOriginAllowAll:  allowAll,
 		wsOrigins:         origins,
 		allowedAPIs:       buildAllowedAPIs(cfg.JSONRPC.API),
@@ -150,7 +158,7 @@ func (s *websocketsServer) Start() error {
 	ws.Handle("/", s)
 
 	// bind synchronously so a startup failure reaches the caller instead of a log line
-	ln, err := net.Listen("tcp", s.wsAddr)
+	ln, err := Listen(s.wsAddr, s.maxOpenConns)
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s for WS: %w", s.wsAddr, err)
 	}
@@ -191,7 +199,9 @@ func (s *websocketsServer) Stop(ctx context.Context) error {
 	if s.httpSrv == nil {
 		return nil
 	}
-	return s.httpSrv.Shutdown(ctx)
+	err := s.httpSrv.Shutdown(ctx)
+	s.proxy.CloseIdleConnections()
+	return err
 }
 
 func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -206,11 +216,24 @@ func (s *websocketsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.logger.Debug("websocket upgrade failed", "error", err.Error())
 		return
 	}
+	conn.SetReadLimit(wsReadLimit)
 
-	s.readLoop(&wsConn{
-		mux:  new(sync.Mutex),
-		conn: conn,
+	wc := &wsConn{
+		mux:          new(sync.Mutex),
+		conn:         conn,
+		writeTimeout: s.writeTimeout,
+		// A peer that sends nothing, pongs included, for two ping intervals is dropped.
+		readTimeout: 2 * s.pingInterval,
+	}
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wc.readTimeout))
 	})
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() { s.pingLoop(wc, done) })
+	defer wg.Wait()
+	defer close(done)
+	s.readLoop(wc)
 }
 
 func (s *websocketsServer) sendErrResponse(wsConn *wsConn, msg string) {
@@ -251,31 +274,6 @@ func errCode(err error) int {
 		return rpcErr.ErrorCode()
 	}
 	return errCodeInvalidRequest
-}
-
-type wsConn struct {
-	conn *websocket.Conn
-	mux  *sync.Mutex
-}
-
-func (w *wsConn) WriteJSON(v interface{}) error {
-	w.mux.Lock()
-	defer w.mux.Unlock()
-
-	return w.conn.WriteJSON(v)
-}
-
-func (w *wsConn) Close() error {
-	w.mux.Lock()
-	defer w.mux.Unlock()
-
-	return w.conn.Close()
-}
-
-func (w *wsConn) ReadMessage() (messageType int, p []byte, err error) {
-	// not protected by write mutex
-
-	return w.conn.ReadMessage()
 }
 
 func (s *websocketsServer) readLoop(wsConn *wsConn) {
@@ -637,8 +635,7 @@ func (s *websocketsServer) tcpGetResponse(mb []byte) (json.RawMessage, error) {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := s.proxy.Do(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "Could not perform request")
 	}
@@ -785,12 +782,6 @@ func (api *pubSubAPI) subscribeNewHeads(wsConn *wsConn, subID rpc.ID) (context.C
 
 			if err := wsConn.WriteJSON(res); err != nil {
 				api.logger.Error("error writing header, will drop peer", "error", err.Error())
-
-				try(func() {
-					if err != websocket.ErrCloseSent {
-						_ = wsConn.Close()
-					}
-				}, api.logger, "closing websocket peer sub")
 				return err
 			}
 		}
@@ -798,23 +789,6 @@ func (api *pubSubAPI) subscribeNewHeads(wsConn *wsConn, subID rpc.ID) (context.C
 	})
 
 	return cancel, nil
-}
-
-func try(fn func(), l log.Logger, desc string) {
-	defer func() {
-		if x := recover(); x != nil {
-			if err, ok := x.(error); ok {
-				// debug.PrintStack()
-				l.Debug("panic during "+desc, "error", err.Error())
-				return
-			}
-
-			l.Debug(fmt.Sprintf("panic during %s: %+v", desc, x))
-			return
-		}
-	}()
-
-	fn()
 }
 
 func (api *pubSubAPI) subscribeLogs(wsConn *wsConn, subID rpc.ID, extra interface{}) (context.CancelFunc, error) {
@@ -936,12 +910,6 @@ func (api *pubSubAPI) subscribeLogs(wsConn *wsConn, subID rpc.ID, extra interfac
 			err := wsConn.WriteJSON(res)
 			if err != nil {
 				api.logger.Error("error writing header, will drop peer", "error", err.Error())
-				try(func() {
-					if err != websocket.ErrCloseSent {
-						_ = wsConn.Close()
-					}
-				}, api.logger, "closing websocket peer sub")
-
 				return err
 			}
 		}
@@ -969,12 +937,6 @@ func (api *pubSubAPI) subscribePendingTransactions(wsConn *wsConn, subID rpc.ID)
 			err := wsConn.WriteJSON(res)
 			if err != nil {
 				api.logger.Debug("error writing header, will drop peer", "error", err.Error())
-
-				try(func() {
-					if err != websocket.ErrCloseSent {
-						_ = wsConn.Close()
-					}
-				}, api.logger, "closing websocket peer sub")
 				return err
 			}
 		}

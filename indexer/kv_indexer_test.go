@@ -2,7 +2,9 @@ package indexer_test
 
 import (
 	"math/big"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	tmlog "cosmossdk.io/log/v2"
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -178,6 +180,123 @@ func TestKVIndexer(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, res1, res2)
 			}
+		})
+	}
+}
+
+type blockingDB struct {
+	*dbm.MemDB
+	hold             atomic.Bool
+	entered          chan struct{}
+	release          chan struct{}
+	inFlight         atomic.Int32
+	closedDuringCall atomic.Bool
+}
+
+func (db *blockingDB) enter() (exit func()) {
+	db.inFlight.Add(1)
+	if db.hold.Load() {
+		db.entered <- struct{}{}
+		<-db.release
+	}
+	return func() { db.inFlight.Add(-1) }
+}
+
+func (db *blockingDB) Get(key []byte) ([]byte, error) {
+	defer db.enter()()
+	return db.MemDB.Get(key)
+}
+
+func (db *blockingDB) Iterator(start, end []byte) (dbm.Iterator, error) {
+	defer db.enter()()
+	return db.MemDB.Iterator(start, end)
+}
+
+func (db *blockingDB) ReverseIterator(start, end []byte) (dbm.Iterator, error) {
+	defer db.enter()()
+	return db.MemDB.ReverseIterator(start, end)
+}
+
+func (db *blockingDB) NewBatch() dbm.Batch {
+	defer db.enter()()
+	return db.MemDB.NewBatch()
+}
+
+func (db *blockingDB) Close() error {
+	if db.inFlight.Load() > 0 {
+		db.closedDuringCall.Store(true)
+	}
+	return db.MemDB.Close()
+}
+
+func TestKVIndexerClose(t *testing.T) {
+	calls := []struct {
+		name    string
+		wantErr bool
+		call    func(idxer *indexer.KVIndexer) error
+	}{
+		{"IndexBlock", false, func(idxer *indexer.KVIndexer) error {
+			return idxer.IndexBlock(&tmtypes.Block{}, nil)
+		}},
+		{"LastIndexedBlock", false, func(idxer *indexer.KVIndexer) error {
+			_, err := idxer.LastIndexedBlock()
+			return err
+		}},
+		{"FirstIndexedBlock", false, func(idxer *indexer.KVIndexer) error {
+			_, err := idxer.FirstIndexedBlock()
+			return err
+		}},
+		{"GetByTxHash", true, func(idxer *indexer.KVIndexer) error {
+			_, err := idxer.GetByTxHash(common.Hash{})
+			return err
+		}},
+		{"GetByBlockAndIndex", true, func(idxer *indexer.KVIndexer) error {
+			_, err := idxer.GetByBlockAndIndex(1, 0)
+			return err
+		}},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &blockingDB{
+				MemDB:   dbm.NewMemDB(),
+				entered: make(chan struct{}, 1),
+				release: make(chan struct{}),
+			}
+			// GetByBlockAndIndex goes on to look up this hash while Close is pending.
+			require.NoError(t, db.MemDB.Set(indexer.TxIndexKey(1, 0), common.Hash{1}.Bytes()))
+			idxer := indexer.NewKVIndexer(db, tmlog.NewNopLogger(), client.Context{})
+			// A call that returned must not keep Close waiting.
+			for _, c := range calls {
+				_ = c.call(idxer)
+			}
+			db.hold.Store(true)
+
+			readDone := make(chan error, 1)
+			go func() { readDone <- tc.call(idxer) }()
+			<-db.entered
+
+			closeDone := make(chan error, 1)
+			go func() { closeDone <- idxer.Close() }()
+			require.Never(t, func() bool { return len(closeDone) > 0 }, 100*time.Millisecond, 10*time.Millisecond,
+				"Close returned while a read was in flight")
+
+			close(db.release)
+			require.Eventually(t, func() bool { return len(readDone) > 0 }, 5*time.Second, 10*time.Millisecond,
+				"the read deadlocked behind the pending Close")
+			if tc.wantErr {
+				require.Error(t, <-readDone, "the DB holds no tx result")
+			} else {
+				require.NoError(t, <-readDone)
+			}
+			require.Eventually(t, func() bool { return len(closeDone) > 0 }, 5*time.Second, 10*time.Millisecond,
+				"Close is blocked by a call that already returned")
+			require.NoError(t, <-closeDone)
+			require.False(t, db.closedDuringCall.Load(), "the DB was closed under an in-flight call")
+
+			for _, c := range calls {
+				require.ErrorIs(t, c.call(idxer), indexer.ErrClosed, c.name)
+			}
+			require.NoError(t, idxer.Close(), "a second Close is a no-op")
 		})
 	}
 }

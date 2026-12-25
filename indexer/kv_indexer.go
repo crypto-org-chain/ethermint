@@ -16,7 +16,9 @@
 package indexer
 
 import (
+	"errors"
 	"fmt"
+	"sync"
 
 	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/log/v2"
@@ -44,16 +46,35 @@ const (
 
 var _ ethermint.EVMTxIndexer = &KVIndexer{}
 
+// ErrClosed is returned by calls made after Close.
+var ErrClosed = errors.New("evm indexer is closed")
+
 // KVIndexer implements a eth tx indexer on a KV db.
 type KVIndexer struct {
 	db        dbm.DB
 	logger    log.Logger
 	clientCtx client.Context
+
+	// JSON-RPC handlers can outlive the server's graceful shutdown, so Close must wait for their reads.
+	// Exported methods hold the read lock for the whole call and must not call each other: a pending Close blocks the inner RLock.
+	closeMu sync.RWMutex
+	closed  bool
 }
 
 // NewKVIndexer creates the KVIndexer
 func NewKVIndexer(db dbm.DB, logger log.Logger, clientCtx client.Context) *KVIndexer {
-	return &KVIndexer{db, logger, clientCtx}
+	return &KVIndexer{db: db, logger: logger, clientCtx: clientCtx}
+}
+
+// Close waits for in-flight calls to return, then closes the DB; later calls fail with ErrClosed.
+func (kv *KVIndexer) Close() error {
+	kv.closeMu.Lock()
+	defer kv.closeMu.Unlock()
+	if kv.closed {
+		return nil
+	}
+	kv.closed = true
+	return kv.db.Close()
 }
 
 // IndexBlock index all the eth txs in a block through the following steps:
@@ -62,6 +83,12 @@ func NewKVIndexer(db dbm.DB, logger log.Logger, clientCtx client.Context) *KVInd
 // - Iterates over all the messages of the Tx
 // - Builds and stores a indexer.TxResult based on parsed events for every message
 func (kv *KVIndexer) IndexBlock(block *tmtypes.Block, txResults []*abci.ExecTxResult) error {
+	kv.closeMu.RLock()
+	defer kv.closeMu.RUnlock()
+	if kv.closed {
+		return ErrClosed
+	}
+
 	height := block.Height
 
 	batch := kv.db.NewBatch()
@@ -147,16 +174,36 @@ func (kv *KVIndexer) IndexBlock(block *tmtypes.Block, txResults []*abci.ExecTxRe
 
 // LastIndexedBlock returns the latest indexed block number, returns -1 if db is empty
 func (kv *KVIndexer) LastIndexedBlock() (int64, error) {
+	kv.closeMu.RLock()
+	defer kv.closeMu.RUnlock()
+	if kv.closed {
+		return 0, ErrClosed
+	}
 	return LoadLastBlock(kv.db)
 }
 
 // FirstIndexedBlock returns the first indexed block number, returns -1 if db is empty
 func (kv *KVIndexer) FirstIndexedBlock() (int64, error) {
+	kv.closeMu.RLock()
+	defer kv.closeMu.RUnlock()
+	if kv.closed {
+		return 0, ErrClosed
+	}
 	return LoadFirstBlock(kv.db)
 }
 
 // GetByTxHash finds eth tx by eth tx hash
 func (kv *KVIndexer) GetByTxHash(hash common.Hash) (*ethermint.TxResult, error) {
+	kv.closeMu.RLock()
+	defer kv.closeMu.RUnlock()
+	if kv.closed {
+		return nil, ErrClosed
+	}
+	return kv.getByTxHash(hash)
+}
+
+// The caller must hold closeMu.RLock.
+func (kv *KVIndexer) getByTxHash(hash common.Hash) (*ethermint.TxResult, error) {
 	bz, err := kv.db.Get(TxHashKey(hash))
 	if err != nil {
 		return nil, errorsmod.Wrapf(err, "GetByTxHash %s", hash.Hex())
@@ -173,6 +220,12 @@ func (kv *KVIndexer) GetByTxHash(hash common.Hash) (*ethermint.TxResult, error) 
 
 // GetByBlockAndIndex finds eth tx by block number and eth tx index
 func (kv *KVIndexer) GetByBlockAndIndex(blockNumber int64, txIndex int32) (*ethermint.TxResult, error) {
+	kv.closeMu.RLock()
+	defer kv.closeMu.RUnlock()
+	if kv.closed {
+		return nil, ErrClosed
+	}
+
 	bz, err := kv.db.Get(TxIndexKey(blockNumber, txIndex))
 	if err != nil {
 		return nil, errorsmod.Wrapf(err, "GetByBlockAndIndex %d %d", blockNumber, txIndex)
@@ -180,7 +233,7 @@ func (kv *KVIndexer) GetByBlockAndIndex(blockNumber int64, txIndex int32) (*ethe
 	if len(bz) == 0 {
 		return nil, fmt.Errorf("tx not found, block: %d, eth-index: %d", blockNumber, txIndex)
 	}
-	return kv.GetByTxHash(common.BytesToHash(bz))
+	return kv.getByTxHash(common.BytesToHash(bz))
 }
 
 // TxHashKey returns the key for db entry: `tx hash -> tx result struct`

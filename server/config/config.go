@@ -157,7 +157,7 @@ type JSONRPCConfig struct {
 	// the node's RPC when global parameter is disabled.
 	AllowUnprotectedTxs bool `mapstructure:"allow-unprotected-txs"`
 	// MaxOpenConnections sets the maximum number of simultaneous connections
-	// for the server listener.
+	// for each of the HTTP and websocket server listeners.
 	MaxOpenConnections int `mapstructure:"max-open-connections"`
 	// EnableIndexer defines if enable the custom indexer service.
 	EnableIndexer bool `mapstructure:"enable-indexer"`
