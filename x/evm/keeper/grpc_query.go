@@ -36,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -403,6 +404,16 @@ func (k Keeper) EstimateGas(c context.Context, req *types.EthCallRequest) (*type
 		return rsp.Failed(), rsp, nil
 	}
 
+	// A plain transfer to an account without code usually costs exactly TxGas. Run it rather
+	// than assume it, since access lists, authorizations or state overrides can raise the cost.
+	if hi >= ethparams.TxGas && len(msg.Data) == 0 && msg.To != nil {
+		if acct := k.GetAccount(ctx, *msg.To); acct == nil || types.IsEmptyCodeHash(acct.CodeHash) {
+			if failed, _, err := executable(ethparams.TxGas); err == nil && !failed {
+				return &types.EstimateGasResponse{Gas: ethparams.TxGas}, nil
+			}
+		}
+	}
+
 	// We first execute the transaction at the highest allowable gas limit, since if this fails we
 	// can return error immediately.
 	failed, result, err := executable(hi)
@@ -431,6 +442,21 @@ func (k Keeper) EstimateGas(c context.Context, req *types.EthCallRequest) (*type
 	// Use ExecutionGasUsed (actual gas before minGasMultiplier adjustment) for accurate estimation.
 	if result.ExecutionGasUsed > 0 {
 		lo = result.ExecutionGasUsed - 1
+	}
+
+	// Most txs succeed just above their unconstrained usage, so probe there first, as geth does.
+	// Either outcome keeps lo failing and hi passing, so the search result is unchanged.
+	optimistic := (result.ExecutionPeakGasUsed + ethparams.CallStipend) * 64 / 63
+	if optimistic > lo && optimistic < hi {
+		failed, _, err := executable(optimistic)
+		if err != nil {
+			return nil, err
+		}
+		if failed {
+			lo = optimistic
+		} else {
+			hi = optimistic
+		}
 	}
 
 	// Execute the binary search and hone in on an executable gas limit
@@ -509,12 +535,7 @@ func execTrace[T traceRequest](
 		return nil, err
 	}
 
-	resultData, err := json.Marshal(result)
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-
-	return resultData, nil
+	return result, nil
 }
 
 // TraceTx configures a new tracer according to the provided configuration, and
@@ -537,11 +558,9 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 			// The replay runs on the parent block's state, so store the parent hash first, as geth's tracers do.
 			k.ProcessParentBlockHash(ctx)
 			signer := ethtypes.MakeSigner(cfg.ChainConfig, big.NewInt(ctx.BlockHeight()), uint64(ctx.BlockTime().Unix())) //#nosec G115
-			tracer, err := newTacer(&logger.Config{}, cfg.ChainConfig, cfg.TxConfig, traceConfig)
-			if err != nil {
-				return nil, status.Error(codes.Internal, err.Error())
-			}
-			cfg.Tracer = tracer.Hooks
+			// Predecessors only rebuild state, so run them untraced like geth. The hooks
+			// must stay non-nil: DebugTrace charges the gas fee only when a tracer is set.
+			cfg.Tracer = &tracing.Hooks{}
 			cfg.DebugTrace = true
 			cfg.TraceReplay = traceConfig.GetTraceReplay()
 			for i, tx := range req.Predecessors {
@@ -761,7 +780,7 @@ func (k *Keeper) prepareTrace(
 	msg *core.Message,
 	traceConfig *types.TraceConfig,
 	commitMessage bool,
-) (*interface{}, uint, error) {
+) (json.RawMessage, uint, error) {
 	txConfig := cfg.TxConfig
 	// Assemble the structured logger or the JavaScript tracer
 	var (
@@ -839,13 +858,12 @@ func (k *Keeper) prepareTrace(
 		return nil, 0, status.Error(codes.Internal, err.Error())
 	}
 
-	var result interface{}
-	result, err = tracer.GetResult()
+	result, err := tracer.GetResult()
 	if err != nil {
 		return nil, 0, status.Error(codes.Internal, err.Error())
 	}
 
-	return &result, txConfig.LogIndex + uint(len(res.Logs)), nil
+	return result, txConfig.LogIndex + uint(len(res.Logs)), nil
 }
 
 // BaseFee implements the Query/BaseFee gRPC method

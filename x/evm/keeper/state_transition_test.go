@@ -1588,6 +1588,7 @@ func (suite *StateTransitionTestSuite) TestPragueFloorDataGas() {
 		// Charged gas must equal floorDataGas even though actual EVM execution cost < floor.
 		suite.Require().GreaterOrEqual(result.GasUsed, floorDataGas,
 			"gasUsed must be at least floorDataGas under Prague EIP-7623")
+		suite.Require().Equal(floorDataGas, result.ExecutionPeakGasUsed, "peak gas must be raised to the floor, like geth's MaxUsedGas")
 	})
 
 	suite.Run("accepts gasLimit above floor and charges at least floor gas", func() {
@@ -1608,6 +1609,7 @@ func (suite *StateTransitionTestSuite) TestPragueFloorDataGas() {
 		suite.Require().False(result.Failed())
 		suite.Require().GreaterOrEqual(result.GasUsed, floorDataGas,
 			"gasUsed must be at least floorDataGas under Prague EIP-7623")
+		suite.Require().Equal(floorDataGas, result.ExecutionPeakGasUsed, "peak gas must be raised to the floor, like geth's MaxUsedGas")
 	})
 }
 

@@ -325,17 +325,16 @@ func (suite *BackendTestSuite) TestGlobalMinGasPrice() {
 func (suite *BackendTestSuite) TestFeeHistory() {
 	testCases := []struct {
 		name              string
-		registerMock      func(validator sdk.AccAddress)
+		registerMock      func()
 		userBlockCount    math.HexOrDecimal64
 		latestBlock       ethrpc.BlockNumber
 		expFeeHistory     *rpc.FeeHistoryResult
-		validator         sdk.AccAddress
 		expPass           bool
 		targetNewBaseFees []*big.Int
 	}{
 		{
 			"fail - can't get params ",
-			func(validator sdk.AccAddress) {
+			func() {
 				var header metadata.MD
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 				suite.backend.cfg.JSONRPC.FeeHistoryCap = 2
@@ -344,13 +343,12 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 			1,
 			-1,
 			nil,
-			nil,
 			false,
 			nil,
 		},
 		{
 			"pass - user block count higher than max block count is silently capped",
-			func(validator sdk.AccAddress) {
+			func() {
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
 				suite.backend.cfg.JSONRPC.FeeHistoryCap = 1
@@ -360,7 +358,6 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				RegisterBlock(client, ethrpc.BlockNumber(1).Int64(), nil)
 				RegisterEmptyBlockResults(client, 1)
 				RegisterBaseFeeError(queryClient)
-				RegisterValidatorAccount(queryClient, validator)
 				RegisterConsensusParams(client, 1)
 				fQueryClient := suite.backend.queryClient.FeeMarket.(*mocks.FeeMarketQueryClient)
 				RegisterFeeMarketParams(fQueryClient, 1)
@@ -375,13 +372,12 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				BlobBaseFee:      []*hexutil.Big{(*hexutil.Big)(new(big.Int)), (*hexutil.Big)(new(big.Int))},
 				BlobGasUsedRatio: []float64{0},
 			},
-			sdk.AccAddress(tests.GenerateAddress().Bytes()),
 			true,
 			nil,
 		},
 		{
 			"pass - blockCount 0 returns empty result",
-			func(validator sdk.AccAddress) {
+			func() {
 				var header metadata.MD
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 				suite.backend.cfg.JSONRPC.FeeHistoryCap = 2
@@ -396,13 +392,12 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				BlobBaseFee:      []*hexutil.Big{},
 				BlobGasUsedRatio: []float64{},
 			},
-			nil,
 			true,
 			nil,
 		},
 		{
 			"fail - Tendermint block fetching error ",
-			func(validator sdk.AccAddress) {
+			func() {
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
 				suite.backend.cfg.JSONRPC.FeeHistoryCap = 2
 				var header metadata.MD
@@ -413,13 +408,12 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 			1,
 			1,
 			nil,
-			nil,
 			false,
 			nil,
 		},
 		{
 			"fail - Tendermint block fetching panic",
-			func(validator sdk.AccAddress) {
+			func() {
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
 				suite.backend.cfg.JSONRPC.FeeHistoryCap = 2
 				var header metadata.MD
@@ -430,13 +424,12 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 			1,
 			1,
 			nil,
-			nil,
 			false,
 			nil,
 		},
 		{
-			"fail - Eth block fetching error",
-			func(validator sdk.AccAddress) {
+			"fail - Tendermint block results fetching error",
+			func() {
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
 				suite.backend.cfg.JSONRPC.FeeHistoryCap = 2
 				var header metadata.MD
@@ -448,13 +441,32 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 			1,
 			1,
 			nil,
+			false,
+			nil,
+		},
+		{
+			"fail - negative tx gas used",
+			func() {
+				client := suite.backend.clientCtx.Client.(*mocks.Client)
+				suite.backend.cfg.JSONRPC.FeeHistoryCap = 2
+				var header metadata.MD
+				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
+				RegisterParams(queryClient, &header, 1)
+				RegisterBlock(client, ethrpc.BlockNumber(1).Int64(), nil)
+				client.On("BlockResults", rpc.ContextWithHeight(1), mock.AnythingOfType("*int64")).
+					Return(&tmrpctypes.ResultBlockResults{Height: 1, TxsResults: []*types.ExecTxResult{{GasUsed: -1}}}, nil)
+				RegisterBaseFeeError(queryClient)
+				RegisterConsensusParams(client, 1)
+			},
+			1,
+			1,
 			nil,
 			false,
 			nil,
 		},
 		{
 			"pass - skip invalid base fee",
-			func(validator sdk.AccAddress) {
+			func() {
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
 				suite.backend.cfg.JSONRPC.FeeHistoryCap = 2
@@ -464,7 +476,6 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				RegisterBlock(client, ethrpc.BlockNumber(1).Int64(), nil)
 				RegisterEmptyBlockResults(client, 1)
 				RegisterBaseFeeError(queryClient)
-				RegisterValidatorAccount(queryClient, validator)
 				RegisterConsensusParams(client, 1)
 				fQueryClient := suite.backend.queryClient.FeeMarket.(*mocks.FeeMarketQueryClient)
 				RegisterFeeMarketParams(fQueryClient, 1)
@@ -479,13 +490,12 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				BlobBaseFee:      []*hexutil.Big{(*hexutil.Big)(new(big.Int)), (*hexutil.Big)(new(big.Int))},
 				BlobGasUsedRatio: []float64{0},
 			},
-			sdk.AccAddress(tests.GenerateAddress().Bytes()),
 			true,
 			nil,
 		},
 		{
 			"pass - Valid FeeHistoryResults object",
-			func(validator sdk.AccAddress) {
+			func() {
 				var header metadata.MD
 				baseFee := sdkmath.NewInt(1)
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
@@ -495,7 +505,6 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				RegisterBlock(client, ethrpc.BlockNumber(1).Int64(), nil)
 				RegisterEmptyBlockResults(client, 1)
 				RegisterBaseFee(queryClient, baseFee)
-				RegisterValidatorAccount(queryClient, validator)
 				RegisterConsensusParams(client, 1)
 				RegisterParams(queryClient, &header, 1)
 				RegisterParamsWithoutHeader(queryClient, 1)
@@ -511,13 +520,12 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				BlobBaseFee:      []*hexutil.Big{(*hexutil.Big)(new(big.Int)), (*hexutil.Big)(new(big.Int))},
 				BlobGasUsedRatio: []float64{0},
 			},
-			sdk.AccAddress(tests.GenerateAddress().Bytes()),
 			true,
 			nil,
 		},
 		{
 			"pass - Concurrent FeeHistoryResults object",
-			func(validator sdk.AccAddress) {
+			func() {
 				var header metadata.MD
 				baseFee := sdkmath.NewInt(1)
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
@@ -527,7 +535,6 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				RegisterBlock(client, ethrpc.BlockNumber(1).Int64(), nil)
 				RegisterEmptyBlockResults(client, 1)
 				RegisterBaseFee(queryClient, baseFee)
-				RegisterValidatorAccount(queryClient, validator)
 				RegisterConsensusParams(client, 1)
 				RegisterParams(queryClient, &header, 1)
 				RegisterParamsWithoutHeader(queryClient, 1)
@@ -543,7 +550,6 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 				BlobBaseFee:      []*hexutil.Big{(*hexutil.Big)(new(big.Int)), (*hexutil.Big)(new(big.Int))},
 				BlobGasUsedRatio: []float64{0},
 			},
-			sdk.AccAddress(tests.GenerateAddress().Bytes()),
 			true,
 			[]*big.Int{
 				big.NewInt(0), // for overwrite overlap
@@ -554,18 +560,17 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 	for _, tc := range testCases {
 		suite.Run(fmt.Sprintf("case %s", tc.name), func() {
 			suite.SetupTest() // reset test and queries
-			tc.registerMock(tc.validator)
+			tc.registerMock()
 
 			called := 0
 			if len(tc.targetNewBaseFees) > 0 {
 				suite.backend.processBlocker = func(
 					tendermintBlock *tmrpctypes.ResultBlock,
-					ethBlock *map[string]interface{},
 					rewardPercentiles []float64,
 					tendermintBlockResult *tmrpctypes.ResultBlockResults,
 					targetOneFeeHistory *rpc.OneFeeHistory,
 				) error {
-					suite.backend.processBlock(tendermintBlock, ethBlock, rewardPercentiles, tendermintBlockResult, targetOneFeeHistory)
+					suite.backend.processBlock(tendermintBlock, rewardPercentiles, tendermintBlockResult, targetOneFeeHistory)
 					targetOneFeeHistory.NextBaseFee = tc.targetNewBaseFees[called]
 					called += 1
 					return nil
@@ -734,31 +739,43 @@ func (suite *BackendTestSuite) TestCurrentHeader() {
 }
 
 func (suite *BackendTestSuite) TestProcessBlock() {
-	suite.SetupTest()
-
 	const height = int64(1)
-	gasLimit := hexutil.Uint64(8_000_000)
-	gasUsed := hexutil.Uint64(21_000)
+	gasLimit := uint64(^uint32(0)) // default consensus params have no block gas limit
+	baseFee := big.NewInt(1_000_000_000)
 
-	ethBlock := map[string]interface{}{
-		"gasLimit":      gasLimit,
-		"gasUsed":       gasUsed,
-		"baseFeePerGas": (*hexutil.Big)(big.NewInt(1_000_000_000)),
+	testCases := []struct {
+		name    string
+		gasUsed int64
+		expCmp  int // sign of NextBaseFee compared with baseFee
+	}{
+		{"gas used below target lowers the next base fee", 21_000, -1},
+		{"gas used above target raises the next base fee", 3_000_000_000, 1},
 	}
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			tmBlock := &tmrpctypes.ResultBlock{
+				Block: &tmtypes.Block{Header: tmtypes.Header{Height: height}},
+			}
+			blockRes := &tmrpctypes.ResultBlockResults{
+				Height:     height,
+				TxsResults: []*types.ExecTxResult{{GasUsed: tc.gasUsed}},
+			}
 
-	tmBlock := &tmrpctypes.ResultBlock{
-		Block: &tmtypes.Block{Header: tmtypes.Header{Height: height}},
+			client := suite.backend.clientCtx.Client.(*mocks.Client)
+			RegisterConsensusParams(client, height)
+			queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
+			RegisterParamsWithoutHeader(queryClient, height)
+			RegisterBaseFee(queryClient, sdkmath.NewIntFromBigInt(baseFee))
+			fQueryClient := suite.backend.queryClient.FeeMarket.(*mocks.FeeMarketQueryClient)
+			RegisterFeeMarketParams(fQueryClient, height)
+
+			var target rpc.OneFeeHistory
+			err := suite.backend.processBlock(tmBlock, []float64{}, blockRes, &target)
+			suite.Require().NoError(err)
+			suite.Require().Equal(float64(tc.gasUsed)/float64(gasLimit), target.GasUsedRatio)
+			suite.Require().Equal(baseFee, target.BaseFee)
+			suite.Require().Equal(tc.expCmp, target.NextBaseFee.Cmp(baseFee), "next base fee %s, base fee %s", target.NextBaseFee, baseFee)
+		})
 	}
-	blockRes := &tmrpctypes.ResultBlockResults{Height: height}
-
-	queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-	RegisterBaseFeeError(queryClient)
-	RegisterParamsWithoutHeader(queryClient, height)
-	fQueryClient := suite.backend.queryClient.FeeMarket.(*mocks.FeeMarketQueryClient)
-	RegisterFeeMarketParams(fQueryClient, height)
-
-	var target rpc.OneFeeHistory
-	err := suite.backend.processBlock(tmBlock, &ethBlock, []float64{}, blockRes, &target)
-	suite.Require().NoError(err)
-	suite.Require().Equal(float64(gasUsed)/float64(gasLimit), target.GasUsedRatio)
 }

@@ -120,7 +120,7 @@ func (suite *BackendTestSuite) TestTraceTransaction() {
 					},
 				},
 			},
-			map[string]interface{}{"test": "hello"},
+			json.RawMessage(`{"test": "hello"}`),
 			false,
 		},
 		{
@@ -162,7 +162,7 @@ func (suite *BackendTestSuite) TestTraceTransaction() {
 					},
 				},
 			},
-			map[string]interface{}{"test": "hello"},
+			json.RawMessage(`{"test": "hello"}`),
 			true,
 		},
 		{
@@ -191,7 +191,7 @@ func (suite *BackendTestSuite) TestTraceTransaction() {
 					},
 				},
 			},
-			map[string]interface{}{"test": "hello"},
+			json.RawMessage(`{"test": "hello"}`),
 			true,
 		},
 	}
@@ -273,7 +273,7 @@ func (suite *BackendTestSuite) TestTraceTransactionWithReplay() {
 			&rpctypes.TraceConfig{
 				TraceConfig: evmtypes.TraceConfig{TraceReplay: true},
 			},
-			map[string]interface{}{"test": "hello"},
+			json.RawMessage(`{"test": "hello"}`),
 			true,
 		},
 	}
@@ -384,7 +384,7 @@ func (suite *BackendTestSuite) TestTraceBlock() {
 			"fail - cannot unmarshal data",
 			func() {
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-				RegisterTraceBlock(queryClient, []*evmtypes.MsgEthereumTx{msgEthTx})
+				RegisterTraceBlock(queryClient, []*evmtypes.MsgEthereumTx{msgEthTx}, []byte(`{"test": "hello"}`))
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
 				RegisterBlockResults(client, 1)
 			},
@@ -392,6 +392,24 @@ func (suite *BackendTestSuite) TestTraceBlock() {
 			&resBlockFilled,
 			&rpctypes.TraceConfig{},
 			false,
+		},
+		{
+			"pass - results pass through as raw JSON, failed traces carry no result",
+			func() {
+				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
+				data := `[{"txHash":"0x0000000000000000000000000000000000000000000000000000000000000001","result":{"gas": 21000}},` +
+					`{"txHash":"0x0000000000000000000000000000000000000000000000000000000000000002","error":"execution timeout"}]`
+				RegisterTraceBlock(queryClient, []*evmtypes.MsgEthereumTx{msgEthTx}, []byte(data))
+				client := suite.backend.clientCtx.Client.(*mocks.Client)
+				RegisterBlockResults(client, 1)
+			},
+			[]*evmtypes.TxTraceResult{
+				{TxHash: common.HexToHash("0x01"), Result: json.RawMessage(`{"gas": 21000}`)},
+				{TxHash: common.HexToHash("0x02"), Error: "execution timeout"},
+			},
+			&resBlockFilled,
+			&rpctypes.TraceConfig{},
+			true,
 		},
 	}
 
@@ -460,7 +478,7 @@ func (suite *BackendTestSuite) TestDebugTraceCall() {
 				BlockNumber: &blockNum,
 			},
 			callArgs,
-			map[string]interface{}{},
+			json.RawMessage(`{}`),
 			true,
 		},
 	}

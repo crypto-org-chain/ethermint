@@ -619,8 +619,9 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 	hexBigInt := hexutil.Big(*big.NewInt(1))
 
 	var (
-		args   interface{}
-		gasCap uint64
+		args      interface{}
+		gasCap    uint64
+		overrides []byte
 	)
 	testCases := []struct {
 		msg             string
@@ -715,6 +716,54 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 			},
 			true,
 			51880,
+			false,
+		},
+		{
+			"erc20 transfer of the whole balance, with a storage-clear gas refund",
+			func() {
+				contractAddr := suite.deployTestContract(suite.Address)
+				suite.Commit(suite.T())
+				transferData, err := types.ERC20Contract.ABI.Pack("transfer", common.HexToAddress("0x378c50D9264C63F3F92B806d4ee56E9D86FfB3Ec"), sdkmath.NewIntWithDecimal(1000, 18).BigInt())
+				suite.Require().NoError(err)
+				args = types.TransactionArgs{To: &contractAddr, From: &suite.Address, Data: (*hexutil.Bytes)(&transferData)}
+			},
+			true,
+			51940,
+			false,
+		},
+		{
+			"plain transfer with an access list costs more than TxGas",
+			func() {
+				args = types.TransactionArgs{
+					To:         &common.Address{},
+					AccessList: &ethtypes.AccessList{{Address: common.Address{0x01}, StorageKeys: []common.Hash{}}},
+				}
+			},
+			true,
+			ethparams.TxGas + ethparams.TxAccessListAddressGas,
+			false,
+		},
+		{
+			// The optimistic probe at (peak+stipend)*64/63 fails, so the search must continue above it.
+			"contract needing far more gas than it uses",
+			func() {
+				gasCheck := common.HexToAddress("0x1000000000000000000000000000000000000002")
+				args = types.TransactionArgs{To: &gasCheck}
+				// GAS PUSH3 1000000 GT PUSH1 10 JUMPI STOP JUMPDEST PUSH1 0 PUSH1 0 REVERT: reverts unless gasleft() >= 1000000
+				overrides = []byte(`{"` + gasCheck.Hex() + `":{"code":"0x5a620f424011600a57005b60006000fd"}}`)
+			},
+			true,
+			ethparams.TxGas + 2 + 1_000_000, // intrinsic gas, then GAS costs 2 before reading gasleft()
+			false,
+		},
+		{
+			"plain transfer with a query gas cap below TxGas",
+			func() {
+				suite.App.EvmKeeper.SetQueryMaxGasLimitForTest(ethparams.TxGas - 1)
+				args = types.TransactionArgs{To: &common.Address{}}
+			},
+			false,
+			0,
 			false,
 		},
 		// repeated tests with enableFeemarket
@@ -855,6 +904,7 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 			suite.enableFeemarket = tc.enableFeemarket
 			suite.SetupTest()
 			gasCap = 25_000_000
+			overrides = nil
 			tc.malleate()
 
 			args, err := json.Marshal(&args)
@@ -863,6 +913,7 @@ func (suite *GRPCServerTestSuiteSuite) TestEstimateGas() {
 				Args:            args,
 				GasCap:          gasCap,
 				ProposerAddress: suite.Ctx.BlockHeader().ProposerAddress,
+				Overrides:       overrides,
 			}
 			rsp, err := suite.EvmQueryClient.EstimateGas(suite.Ctx, &req)
 			if tc.expPass {
@@ -1143,6 +1194,29 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceTx() {
 			expPass:         true,
 			traceResponse:   "{\"gas\":34828,\"failed\":false,\"returnValue\":\"0x0000000000000000000000000000000000000000000000000000000000000001\",\"structLogs\":[{\"pc\":0,\"op\":\"PUSH1\",\"gas",
 			enableFeemarket: false,
+		},
+		{
+			msg: "predecessor pays its gas fee, leaving too little for the traced tx",
+			malleate: func() {
+				fee := uint256.MustFromBig(txMsg.GetFee())
+				suite.App.EvmKeeper.SetBalance(suite.Ctx, suite.Address, *fee, types.DefaultEVMDenom)
+				traceConfig = nil
+				predecessors = []*types.MsgEthereumTx{txMsg}
+			},
+			expPass:         false,
+			enableFeemarket: true,
+		},
+		{
+			msg: "predecessor pays its gas fee, balance covers both txs",
+			malleate: func() {
+				fee := uint256.MustFromBig(new(big.Int).Mul(txMsg.GetFee(), big.NewInt(2)))
+				suite.App.EvmKeeper.SetBalance(suite.Ctx, suite.Address, *fee, types.DefaultEVMDenom)
+				traceConfig = nil
+				predecessors = []*types.MsgEthereumTx{txMsg}
+			},
+			expPass:         true,
+			traceResponse:   `{"gas":34828,"failed":false,"returnValue":"0x0000000000000000000000000000000000000000000000000000000000000001","structLogs":[{"pc":0,"op":"PUSH1","gas`,
+			enableFeemarket: true,
 		},
 		{
 			msg: "invalid trace config - Negative Limit",

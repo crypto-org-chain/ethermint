@@ -129,15 +129,7 @@ func (b *Backend) TraceTransaction(hash common.Hash, config *rpctypes.TraceConfi
 		return nil, err
 	}
 
-	// Response format is unknown due to custom tracer config param
-	// More information can be found here https://geth.ethereum.org/docs/dapp/tracing-filtered
-	var decodedResult interface{}
-	err = json.Unmarshal(traceResult.Data, &decodedResult)
-	if err != nil {
-		return nil, err
-	}
-
-	return decodedResult, nil
+	return json.RawMessage(traceResult.Data), nil
 }
 
 func (b *Backend) convertConfig(config *rpctypes.TraceConfig) *evmtypes.TraceConfig {
@@ -217,12 +209,25 @@ func (b *Backend) TraceBlock(height rpctypes.BlockNumber,
 		return nil, err
 	}
 
-	decodedResults := make([]*evmtypes.TxTraceResult, txsLength)
-	if err := json.Unmarshal(res.Data, &decodedResults); err != nil {
+	var rawResults []struct {
+		TxHash common.Hash     `json:"txHash"`
+		Result json.RawMessage `json:"result"`
+		Error  string          `json:"error"`
+	}
+	if err := json.Unmarshal(res.Data, &rawResults); err != nil {
 		return nil, err
 	}
 
-	return decodedResults, nil
+	results := make([]*evmtypes.TxTraceResult, len(rawResults))
+	for i, r := range rawResults {
+		results[i] = &evmtypes.TxTraceResult{TxHash: r.TxHash, Error: r.Error}
+		// A nil RawMessage in the interface would encode as "result":null instead of being omitted.
+		if r.Result != nil {
+			results[i].Result = r.Result
+		}
+	}
+
+	return results, nil
 }
 
 // TraceCall returns the structured logs created during the execution of EVM call
@@ -269,13 +274,5 @@ func (b *Backend) TraceCall(
 		return nil, err
 	}
 
-	// Response format is unknown due to custom tracer config param
-	// More information can be found here https://geth.ethereum.org/docs/dapp/tracing-filtered
-	var decodedResult interface{}
-	err = json.Unmarshal(traceResult.Data, &decodedResult)
-	if err != nil {
-		return nil, err
-	}
-
-	return decodedResult, nil
+	return json.RawMessage(traceResult.Data), nil
 }

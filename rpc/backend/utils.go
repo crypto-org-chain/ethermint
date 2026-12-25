@@ -164,41 +164,29 @@ func CalcBaseFee(config *params.ChainConfig, parent *ethtypes.Header, p feemarke
 // output: targetOneFeeHistory
 func (b *Backend) processBlock(
 	tendermintBlock *tmrpctypes.ResultBlock,
-	ethBlock *map[string]interface{},
 	rewardPercentiles []float64,
 	tendermintBlockResult *tmrpctypes.ResultBlockResults,
 	targetOneFeeHistory *types.OneFeeHistory,
 ) error {
 	blockHeight := tendermintBlock.Block.Height
-	blockBaseFee, err := b.BaseFee(tendermintBlockResult)
-	if err != nil || blockBaseFee == nil {
-		targetOneFeeHistory.BaseFee = big.NewInt(0)
-	} else {
+	blockBaseFee := b.baseFeeOrNil(tendermintBlockResult)
+	gasLimit, gasUsed, err := b.blockGas(blockHeight, tendermintBlockResult)
+	if err != nil {
+		return err
+	}
+	if blockBaseFee != nil {
 		targetOneFeeHistory.BaseFee = blockBaseFee
+	} else {
+		targetOneFeeHistory.BaseFee = big.NewInt(0)
 	}
 	cfg := b.ChainConfig()
-	// set gas used ratio
-	gasLimitUint64, ok := (*ethBlock)["gasLimit"].(hexutil.Uint64)
-	if !ok {
-		return fmt.Errorf("invalid gas limit type: %T", (*ethBlock)["gasLimit"])
-	}
-
-	gasUsed, ok := (*ethBlock)["gasUsed"].(hexutil.Uint64)
-	if !ok {
-		return fmt.Errorf("invalid gas used type: %T", (*ethBlock)["gasUsed"])
-	}
-
 	if cfg.IsLondon(big.NewInt(blockHeight + 1)) {
-		var header ethtypes.Header
-		header.Number = new(big.Int).SetInt64(blockHeight)
-		baseFee, ok := (*ethBlock)["baseFeePerGas"].(*hexutil.Big)
-		if !ok || baseFee == nil {
-			header.BaseFee = big.NewInt(0)
-		} else {
-			header.BaseFee = baseFee.ToInt()
+		header := ethtypes.Header{
+			Number:   big.NewInt(blockHeight),
+			BaseFee:  targetOneFeeHistory.BaseFee,
+			GasLimit: gasLimit,
+			GasUsed:  gasUsed,
 		}
-		header.GasLimit = uint64(gasLimitUint64)
-		header.GasUsed = uint64(gasUsed)
 		ctx := types.ContextWithHeight(blockHeight)
 		params, err := b.queryClient.FeeMarket.Params(ctx, &feemarkettypes.QueryParamsRequest{})
 		if err != nil {
@@ -214,11 +202,11 @@ func (b *Backend) processBlock(
 	}
 	gasusedfloat := float64(gasUsed)
 
-	if gasLimitUint64 <= 0 {
-		return fmt.Errorf("gasLimit of block height %d should be bigger than 0 , current gaslimit %d", blockHeight, gasLimitUint64)
+	if gasLimit == 0 {
+		return fmt.Errorf("gasLimit of block height %d should be bigger than 0 , current gaslimit %d", blockHeight, gasLimit)
 	}
 
-	gasUsedRatio := gasusedfloat / float64(gasLimitUint64)
+	gasUsedRatio := gasusedfloat / float64(gasLimit)
 	blockGasUsed := gasusedfloat
 	targetOneFeeHistory.GasUsedRatio = gasUsedRatio
 

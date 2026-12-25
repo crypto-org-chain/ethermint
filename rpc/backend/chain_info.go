@@ -345,16 +345,6 @@ func (b *Backend) FeeHistory(
 				return err
 			}
 
-			// eth block
-			ethBlock, err := b.GetBlockByNumber(blockNum, true)
-			if ethBlock == nil {
-				if err == nil {
-					err = fmt.Errorf("eth block not found: %d", blockNum)
-				}
-				return err
-			}
-
-			// tendermint block result
 			tendermintBlockResult, err := b.TendermintBlockResultByNumber(&tendermintblock.Block.Height)
 			if tendermintBlockResult == nil {
 				if err == nil {
@@ -363,9 +353,8 @@ func (b *Backend) FeeHistory(
 				b.logger.Debug("block result not found", "height", tendermintblock.Block.Height, "error", err.Error())
 				return err
 			}
-
 			oneFeeHistory := rpctypes.OneFeeHistory{}
-			if err := b.processBlocker(tendermintblock, &ethBlock, rewardPercentiles, tendermintBlockResult, &oneFeeHistory); err != nil {
+			if err := b.processBlocker(tendermintblock, rewardPercentiles, tendermintBlockResult, &oneFeeHistory); err != nil {
 				return err
 			}
 
@@ -442,4 +431,30 @@ func (b *Backend) SuggestGasTipCap(baseFee *big.Int) (*big.Int, error) {
 		maxDelta = 0
 	}
 	return big.NewInt(maxDelta), nil
+}
+
+// baseFeeOrNil logs and returns nil when the base fee can't be read, e.g. on a pruned node; nil also means the fee market is disabled.
+func (b *Backend) baseFeeOrNil(blockRes *cmtrpctypes.ResultBlockResults) *big.Int {
+	baseFee, err := b.BaseFee(blockRes)
+	if err != nil {
+		b.logger.Error("failed to fetch Base Fee from pruned block. Check node pruning configuration", "height", blockRes.Height, "error", err)
+	}
+	return baseFee
+}
+
+// blockGas returns the block gas limit and gas used; the limit falls back to max uint32 when the consensus params can't be read.
+func (b *Backend) blockGas(height int64, blockRes *cmtrpctypes.ResultBlockResults) (gasLimit, gasUsed uint64, err error) {
+	maxGas, paramsErr := rpctypes.BlockMaxGasFromConsensusParams(rpctypes.ContextWithHeight(height), b.clientCtx, height)
+	if paramsErr != nil {
+		b.logger.Error("failed to query consensus params", "error", paramsErr.Error())
+	}
+	gasUsed, err = computeGasUsed(blockRes)
+	if err != nil {
+		return 0, 0, err
+	}
+	gasLimit, err = ethermint.SafeUint64(maxGas)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to convert gas limit: %w", err)
+	}
+	return gasLimit, gasUsed, nil
 }

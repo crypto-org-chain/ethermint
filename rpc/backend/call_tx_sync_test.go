@@ -27,7 +27,6 @@ import (
 	evmtypes "github.com/evmos/ethermint/x/evm/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc/metadata"
 )
 
 type sendRawTxSyncFixture struct {
@@ -73,8 +72,6 @@ func (suite *BackendTestSuite) setupSendRawTxSync(withReceipt bool, broadcastErr
 	block := types.MakeBlock(1, []types.Tx{txBytes}, nil, nil)
 	block.ChainID = ChainID
 	if withReceipt {
-		var header metadata.MD
-		RegisterParams(queryClient, &header, 1)
 		client.On("Block", rpctypes.ContextWithHeight(1), mock.AnythingOfType("*int64")).
 			Return(&tmrpctypes.ResultBlock{Block: block}, nil)
 		client.On("BlockResults", rpctypes.ContextWithHeight(1), mock.AnythingOfType("*int64")).Return(blockResults, nil)

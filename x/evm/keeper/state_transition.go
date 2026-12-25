@@ -560,6 +560,7 @@ func (k *Keeper) ApplyMessageWithConfig(
 	}
 	// refund gas
 	temporaryGasUsed := msg.GasLimit - leftoverGas
+	peakGasUsed := temporaryGasUsed
 	refund := GasToRefund(stateDB.GetRefund(), temporaryGasUsed, refundQuotient)
 	leftoverGas += refund
 
@@ -571,6 +572,7 @@ func (k *Keeper) ApplyMessageWithConfig(
 	if rules.IsPrague && msg.GasLimit-leftoverGas < floorDataGas {
 		prev := leftoverGas
 		leftoverGas = msg.GasLimit - floorDataGas
+		peakGasUsed = max(peakGasUsed, floorDataGas)
 		tracer.EmitGasChange(tracing.Gas{Execution: prev}, tracing.Gas{Execution: leftoverGas}, tracing.GasChangeTxDataFloor)
 	}
 	temporaryGasUsed = msg.GasLimit - leftoverGas
@@ -637,11 +639,12 @@ func (k *Keeper) ApplyMessageWithConfig(
 			// would produce a state conflict.
 			if errors.Is(err, statedb.ErrStateConflict) {
 				return &types.EVMResult{
-					GasUsed:          gasUsed,
-					VmError:          statedb.ErrStateConflict.Error(),
-					Hash:             cfg.TxConfig.TxHash.Hex(),
-					BlockHash:        ctx.HeaderHash(),
-					ExecutionGasUsed: temporaryGasUsed,
+					GasUsed:              gasUsed,
+					VmError:              statedb.ErrStateConflict.Error(),
+					Hash:                 cfg.TxConfig.TxHash.Hex(),
+					BlockHash:            ctx.HeaderHash(),
+					ExecutionGasUsed:     temporaryGasUsed,
+					ExecutionPeakGasUsed: peakGasUsed,
 				}, nil
 			}
 
@@ -651,13 +654,14 @@ func (k *Keeper) ApplyMessageWithConfig(
 	emitSelfDestructHooks()
 
 	return &types.EVMResult{
-		GasUsed:          gasUsed,
-		VmError:          vmError,
-		Ret:              ret,
-		Logs:             types.NewLogsFromEth(stateDB.Logs()),
-		Hash:             cfg.TxConfig.TxHash.Hex(),
-		BlockHash:        ctx.HeaderHash(),
-		ExecutionGasUsed: temporaryGasUsed,
+		GasUsed:              gasUsed,
+		VmError:              vmError,
+		Ret:                  ret,
+		Logs:                 types.NewLogsFromEth(stateDB.Logs()),
+		Hash:                 cfg.TxConfig.TxHash.Hex(),
+		BlockHash:            ctx.HeaderHash(),
+		ExecutionGasUsed:     temporaryGasUsed,
+		ExecutionPeakGasUsed: peakGasUsed,
 	}, nil
 }
 
