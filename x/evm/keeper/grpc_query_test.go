@@ -1225,6 +1225,15 @@ func (suite *GRPCServerTestSuiteSuite) TestTraceTx() {
 			expPass: false,
 		},
 		{
+			msg: "callTracer reports the tx gas used",
+			malleate: func() {
+				traceConfig = &types.TraceConfig{Tracer: "callTracer"}
+				predecessors = []*types.MsgEthereumTx{}
+			},
+			expPass:       true,
+			traceResponse: `{"from":"0x71562b71999873db5b286df957af199ec94617f7","gas":"0xcad8","gasUsed":"0x880c","to":"0x3a220f351252089d385b29beca14e27f204c296a","input":"0xa9`,
+		},
+		{
 			msg: "nil Msg in QueryTraceTxRequest",
 			malleate: func() {
 				traceConfig = nil
