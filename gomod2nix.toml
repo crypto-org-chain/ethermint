@@ -32,8 +32,8 @@ schema = 3
     version = "v2.11.0"
     hash = "sha256-7b3k6yB9ECywX2DCEEVcLQ/eE0sslHph0cszISi6uzQ="
   [mod."cosmossdk.io/collections"]
-    version = "v1.4.0"
-    hash = "sha256-GQHWr2qpZn5m7TkKw+6rWsHowt5Nu77Ok52zb8clW48="
+    version = "v1.4.1"
+    hash = "sha256-w2mNeFytNp3XYdTDoTz7WxM+U4wK8Nl2DTVJqlogA/k="
   [mod."cosmossdk.io/core"]
     version = "v1.1.0"
     hash = "sha256-FJhS1gAmKkUFeN9/E79MzHoDOvmmgAH84ahq3C4f5Oc="
@@ -253,8 +253,8 @@ schema = 3
     version = "v1.0.0-beta.5"
     hash = "sha256-Fy/PbsOsd6iq0Njy3DVWK6HqWsogI+MkE8QslHGWyVg="
   [mod."github.com/cosmos/cosmos-sdk"]
-    version = "v0.50.6-0.20261118030422-b495f1d247db"
-    hash = "sha256-BYfubgfxNcNyLKf30Ef0ol/gBS30V/sqEVgT+2fnal0="
+    version = "v0.50.6-0.20261224134722-29ea97cceb41"
+    hash = "sha256-vGIKwwDrNY0Wt1DXk2jRah5PmqFnuR8l4J76MgUvZK0="
     replaced = "github.com/crypto-org-chain/cosmos-sdk"
   [mod."github.com/cosmos/cosmos-sdk/store/v2"]
     version = "v2.0.0"
@@ -840,9 +840,6 @@ schema = 3
   [mod."github.com/tendermint/go-amino"]
     version = "v0.16.0"
     hash = "sha256-JW4zO/0vMzf1dXLePOqaMtiLUZgNbuIseh9GV+jQlf0="
-  [mod."github.com/tidwall/btree"]
-    version = "v1.8.1"
-    hash = "sha256-QsYonFnbD/zaxUYAJMzDNI3ju0TjcBJrh8/DBhaJfbM="
   [mod."github.com/tidwall/gjson"]
     version = "v1.20.1"
     hash = "sha256-p/TxYkGppOsZfxShhIoqh6z4N19lFVQblpqhaKFBpsE="

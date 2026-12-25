@@ -6,8 +6,6 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/evmos/ethermint/ante/cache"
-
 	sdkmath "cosmossdk.io/math"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	"github.com/holiman/uint256"
@@ -36,6 +34,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/types/multisig"
 	"github.com/cosmos/cosmos-sdk/testutil/testdata"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/mempool"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	sdkante "github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
@@ -65,6 +64,7 @@ type AnteTestSuite struct {
 	app                      *evmd.EthermintApp
 	clientCtx                client.Context
 	anteHandler              sdk.AnteHandler
+	txPool                   *mempool.PriorityNonceMempool[int64]
 	priv                     cryptotypes.PrivKey
 	ethSigner                ethtypes.Signer
 	enableFeemarket          bool
@@ -137,6 +137,8 @@ func (suite *AnteTestSuite) SetupTest() {
 
 	suite.clientCtx = client.Context{}.WithTxConfig(encodingConfig.TxConfig)
 
+	// The app's own pool, so tests see its replacement rule.
+	suite.txPool = suite.app.Mempool().(*mempool.PriorityNonceMempool[int64])
 	anteHandler, err := ante.NewAnteHandler(ante.HandlerOptions{
 		AccountKeeper:   suite.app.AccountKeeper,
 		BankKeeper:      suite.app.BankKeeper,
@@ -152,7 +154,7 @@ func (suite *AnteTestSuite) SetupTest() {
 			sdk.MsgTypeURL(&vestingtypes.MsgCreatePermanentLockedAccount{}),
 			sdk.MsgTypeURL(&vestingtypes.MsgCreatePeriodicVestingAccount{}),
 		},
-		AnteCache: cache.NewAnteCache(0),
+		TxPool: suite.txPool,
 	})
 	suite.Require().NoError(err)
 
@@ -288,6 +290,26 @@ func (suite *AnteTestSuite) CreateTestTxBuilder(
 	}
 
 	return txBuilder
+}
+
+// createEthBatchTx signs msgs with suite.priv and wraps them in one tx.
+func (suite *AnteTestSuite) createEthBatchTx(msgs ...*evmtypes.MsgEthereumTx) sdk.Tx {
+	var (
+		sdkMsgs = make([]sdk.Msg, 0, len(msgs))
+		fee     = new(big.Int)
+		gas     uint64
+	)
+	builder := suite.CreateTestTxBuilder(msgs[0], suite.priv, 1, false)
+	for _, msg := range msgs {
+		suite.Require().NoError(msg.Sign(suite.ethSigner, tests.NewSigner(suite.priv)))
+		sdkMsgs = append(sdkMsgs, msg)
+		fee.Add(fee, msg.GetFee())
+		gas += msg.GetGas()
+	}
+	suite.Require().NoError(builder.SetMsgs(sdkMsgs...))
+	builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.NewIntFromBigInt(fee))))
+	builder.SetGasLimit(gas)
+	return builder.GetTx()
 }
 
 func (suite *AnteTestSuite) CreateTestCosmosTxBuilder(gasPrice sdkmath.Int, denom string, msgs ...sdk.Msg) client.TxBuilder {

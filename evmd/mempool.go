@@ -10,9 +10,17 @@ import (
 	mempool "github.com/cosmos/cosmos-sdk/types/mempool"
 	"github.com/spf13/cast"
 
+	evmante "github.com/evmos/ethermint/ante"
 	"github.com/evmos/ethermint/appmempool"
 	srvconfig "github.com/evmos/ethermint/server/config"
 )
+
+// txReplacementFeeBump is the minimum fee cap and tip cap increase, in percent, to replace a pooled tx.
+// Known limit: CometBFT's flood mempool keeps the replaced tx, so a recheck can evict the replacement.
+const txReplacementFeeBump = 10
+
+// flagMempoolRecheck is the key of recheck in CometBFT's config.toml.
+const flagMempoolRecheck = "mempool.recheck"
 
 // setupMempoolAndProposalHandlers wires a PriorityNonceMempool and its
 // proposal handlers into the base app, so it's used for both CheckTx
@@ -27,6 +35,7 @@ func setupMempoolAndProposalHandlers(appOpts servertypes.AppOptions) func(*basea
 			TxPriority:      mempool.NewDefaultTxPriority(),
 			SignerExtractor: NewEthSignerExtractionAdapter(mempool.NewDefaultSignerExtractionAdapter()),
 			MaxTx:           maxTxs,
+			TxReplacement:   evmante.EthTxReplacement(txReplacementFeeBump),
 		})
 		handler := baseapp.NewDefaultProposalHandler(mp, app)
 
@@ -34,6 +43,18 @@ func setupMempoolAndProposalHandlers(appOpts servertypes.AppOptions) func(*basea
 		app.SetPrepareProposal(handler.PrepareProposalHandler())
 		app.SetProcessProposal(handler.ProcessProposalHandler())
 	}
+}
+
+// txPool returns the app mempool for eth tx replacement, or nil (not a typed nil) if it can't look up a
+// pooled tx or CometBFT's recheck, on by default, is off.
+func (app *EthermintApp) txPool(appOpts servertypes.AppOptions) evmante.TxPool {
+	if recheck := appOpts.Get(flagMempoolRecheck); recheck != nil && !cast.ToBool(recheck) {
+		return nil
+	}
+	if pool, ok := app.Mempool().(mempool.TxLookupMempool); ok {
+		return pool
+	}
+	return nil
 }
 
 // MempoolClient exposes the app mempool set in NewEthermintApp for the txpool

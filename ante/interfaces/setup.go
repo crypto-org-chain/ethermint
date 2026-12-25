@@ -21,9 +21,11 @@ import (
 
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	evmtypes "github.com/evmos/ethermint/x/evm/types"
 )
@@ -157,5 +159,34 @@ func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, ba
 		return errorsmod.Wrapf(errortypes.ErrInvalidRequest, "invalid AuthInfo Fee GasLimit (%d != %d)", authInfo.Fee.GasLimit, txGasLimit)
 	}
 
+	// Decoding ignores bytes that no check above can see, so bound the raw size. Only at CheckTx, as
+	// refusing the tx in a block would be consensus-breaking.
+	if ctx.IsCheckTx() {
+		maxSize, err := canonicalSize(protoTx)
+		if err != nil {
+			return errorsmod.Wrap(err, "failed to encode eth tx")
+		}
+		if size := len(ctx.TxBytes()); size > maxSize {
+			return errorsmod.Wrapf(errortypes.ErrInvalidRequest, "eth tx is not canonically encoded (%d bytes > %d)", size, maxSize)
+		}
+	}
+
 	return nil
+}
+
+// canonicalSize returns the encoded size of an eth tx that holds only the fields ValidateEthBasic allows.
+func canonicalSize(protoTx *txtypes.Tx) (int, error) {
+	msgs, err := txtypes.SetMsgs(protoTx.GetMsgs())
+	if err != nil {
+		return 0, err
+	}
+	fee := protoTx.AuthInfo.Fee
+	canonical := txtypes.Tx{
+		Body: &txtypes.TxBody{
+			Messages:         msgs,
+			ExtensionOptions: []*codectypes.Any{{TypeUrl: protoTx.Body.ExtensionOptions[0].TypeUrl}},
+		},
+		AuthInfo: &txtypes.AuthInfo{Fee: &txtypes.Fee{Amount: fee.Amount, GasLimit: fee.GasLimit}},
+	}
+	return canonical.Size(), nil
 }

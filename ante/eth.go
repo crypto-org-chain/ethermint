@@ -20,8 +20,6 @@ import (
 	"math"
 	"math/big"
 
-	"github.com/evmos/ethermint/ante/cache"
-
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 
@@ -262,18 +260,83 @@ func canTransfer(ctx sdk.Context, evmKeeper interfaces.EVMKeeper, denom string, 
 	return balance.ToBig().Cmp(amount) >= 0
 }
 
-// CheckAndSetEthSenderNonce handles incrementing the sequence of the signer (i.e sender). If the transaction is a
-// contract creation, the nonce will be incremented during the transaction execution and not within
-// this AnteHandler decorator.
-func CheckAndSetEthSenderNonce(
-	ctx sdk.Context, tx sdk.Tx, ak evmtypes.AccountKeeper, unsafeUnOrderedTx bool, accountGetter AccountGetter, nonceCache *cache.AnteCache,
-) ([]cache.TxNonce, error) {
-	var pending []cache.TxNonce
-
+// CheckBatchTransaction requires all eth msgs of a new tx to share a sender, as the pool keys a tx by its
+// first eth msg only. It checks only CheckTx admission, so it isn't consensus-breaking.
+func CheckBatchTransaction(ctx sdk.Context, tx sdk.Tx) error {
+	if !ctx.IsCheckTx() || ctx.IsReCheckTx() || ctx.ExecMode() == sdk.ExecModeSimulate {
+		return nil
+	}
+	var (
+		sender sdk.AccAddress
+		seen   bool
+	)
 	for _, msg := range tx.GetMsgs() {
 		msgEthTx, ok := msg.(*evmtypes.MsgEthereumTx)
 		if !ok {
-			return nil, errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid message type %T, expected %T", msg, (*evmtypes.MsgEthereumTx)(nil))
+			continue
+		}
+		from := msgEthTx.GetFrom()
+		if !seen {
+			sender, seen = from, true
+		} else if !from.Equals(sender) {
+			return errorsmod.Wrap(errortypes.ErrInvalidRequest, "eth msgs in one tx must share a sender")
+		}
+	}
+	return nil
+}
+
+// TxPool looks up a pooled tx by bech32 sender and nonce. It may take the pool lock, so don't call it
+// from a pool callback, such as the ante in PrepareProposal.
+type TxPool interface {
+	GetTx(sender string, nonce uint64) (sdk.Tx, bool)
+}
+
+// ReplacesPooledEthTx reports whether tx, a single-msg eth tx, is at the sender and nonce of a pooled eth
+// tx. It is always false in ReCheck, which would find tx itself, and in block execution modes, as
+// PrepareProposal holds the pool lock. Run it after VerifyEthSig, as it trusts From, and before the
+// balance checks, so a resend gives ErrTxInMempoolCache.
+func ReplacesPooledEthTx(ctx sdk.Context, tx sdk.Tx, pool TxPool) (bool, error) {
+	if pool == nil || !ctx.IsCheckTx() || ctx.IsReCheckTx() {
+		return false, nil
+	}
+	msgs := tx.GetMsgs()
+	if len(msgs) != 1 {
+		return false, nil
+	}
+	msg, ok := msgs[0].(*evmtypes.MsgEthereumTx)
+	if !ok {
+		return false, nil
+	}
+	ethTx := msg.AsTransaction()
+	pooledTx, ok := pool.GetTx(msg.GetFrom().String(), ethTx.Nonce())
+	if !ok {
+		return false, nil
+	}
+	pooled := firstEthTx(pooledTx)
+	if ctx.ExecMode() == sdk.ExecModeSimulate {
+		return pooled != nil, nil
+	}
+	switch {
+	case pooled == nil:
+		return false, errorsmod.Wrapf(errortypes.ErrInvalidSequence,
+			"invalid nonce; nonce %d is held by a pooled tx that an eth tx can't replace", ethTx.Nonce())
+	case pooled.Hash() == ethTx.Hash():
+		return false, errorsmod.Wrapf(errortypes.ErrTxInMempoolCache, "tx %s", ethTx.Hash())
+	}
+	return true, nil
+}
+
+// CheckAndSetEthSenderNonce verifies each MsgEthereumTx nonce against the sender's sequence and increments it.
+// When replacing is true it skips both, unless unsafeUnOrderedTx is set, and leaves the decision to the
+// pool's replacement rule, so replacing must be the result of ReplacesPooledEthTx for this ctx and tx.
+func CheckAndSetEthSenderNonce(
+	ctx sdk.Context, tx sdk.Tx, ak evmtypes.AccountKeeper, unsafeUnOrderedTx bool, accountGetter AccountGetter,
+	replacing bool,
+) error {
+	for _, msg := range tx.GetMsgs() {
+		msgEthTx, ok := msg.(*evmtypes.MsgEthereumTx)
+		if !ok {
+			return errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid message type %T, expected %T", msg, (*evmtypes.MsgEthereumTx)(nil))
 		}
 
 		tx := msgEthTx.AsTransaction()
@@ -281,54 +344,72 @@ func CheckAndSetEthSenderNonce(
 		from := msgEthTx.GetFrom()
 		acc := accountGetter(from)
 		if acc == nil {
-			return nil, errorsmod.Wrapf(
+			return errorsmod.Wrapf(
 				errortypes.ErrUnknownAddress,
 				"account %s is nil", common.BytesToAddress(from.Bytes()),
 			)
 		}
 		expectedNonce := acc.GetSequence()
 		txNonce := tx.Nonce()
-		fromStr := from.String()
 
 		// if flag is set, we bypass nonce all check verification
 		if !unsafeUnOrderedTx {
-			ex := nonceCache.Exists(fromStr, txNonce)
-			// to support tx replacement, we check if the transaction nonce exists in the cache and if yes we skip
-			// nonce verification, and we don't set the sequence
-			// We allow skip verification only during CheckTx to keep sequence safe during the execution.
-			if ctx.IsCheckTx() && !ctx.IsReCheckTx() && ex {
+			// The pooled tx already applied this nonce. After a Commit reset, bumping the sequence would
+			// consume a nonce the recheck still needs.
+			if replacing {
 				continue
 			}
-
-			// nonce verification, the sequence needs to be in order
 			if txNonce != expectedNonce {
-				// delete in case of recheck tx
-				if ex {
-					nonceCache.Delete(fromStr, txNonce)
-				}
-				return nil, errorsmod.Wrapf(
+				return errorsmod.Wrapf(
 					errortypes.ErrInvalidSequence,
 					"invalid nonce; got %d, expected %d", txNonce, expectedNonce,
 				)
-			}
-
-			if ctx.IsCheckTx() {
-				if !ctx.IsReCheckTx() {
-					pending = append(pending, cache.TxNonce{Address: fromStr, Nonce: txNonce})
-				}
-			} else if ex {
-				// delete in case of deliver tx
-				nonceCache.Delete(fromStr, txNonce)
 			}
 		}
 
 		// increase sequence of sender
 		if err := acc.SetSequence(expectedNonce + 1); err != nil {
-			return nil, errorsmod.Wrapf(err, "failed to set sequence to %d", acc.GetSequence()+1)
+			return errorsmod.Wrapf(err, "failed to set sequence to %d", acc.GetSequence()+1)
 		}
 
 		ak.SetAccount(ctx, acc)
 	}
 
-	return pending, nil
+	return nil
+}
+
+// firstEthTx returns the eth tx of tx's first msg, the one the pool keys tx by, or nil if it isn't one.
+func firstEthTx(tx sdk.Tx) *ethtypes.Transaction {
+	msgs := tx.GetMsgs()
+	if len(msgs) == 0 {
+		return nil
+	}
+	msg, ok := msgs[0].(*evmtypes.MsgEthereumTx)
+	if !ok {
+		return nil
+	}
+	return msg.AsTransaction()
+}
+
+// EthTxReplacement returns the TxReplacement rule for the pool behind TxPool. As in geth, a single-msg eth
+// tx must raise the fee cap and tip cap at its nonce by feeBump percent; pool priority is ignored.
+// Replacing a batch drops its other msgs too, so the sender must resend those nonces.
+func EthTxReplacement(feeBump int64) func(op, np int64, oTx, nTx sdk.Tx) bool {
+	hundred := big.NewInt(100)
+	// big.Int, as 100+feeBump can overflow.
+	bump := new(big.Int).Add(hundred, big.NewInt(max(feeBump, 0)))
+	meetsBump := func(n, o *big.Int) bool {
+		threshold := new(big.Int).Mul(o, bump)
+		return n.Cmp(threshold.Quo(threshold, hundred)) >= 0
+	}
+	return func(_, _ int64, oTx, nTx sdk.Tx) bool {
+		o, n := firstEthTx(oTx), firstEthTx(nTx)
+		if o == nil || n == nil || len(nTx.GetMsgs()) != 1 {
+			return false
+		}
+		// The fee cap must rise even if its bump rounds to zero; the tip may then stay equal.
+		return n.GasFeeCap().Cmp(o.GasFeeCap()) > 0 &&
+			meetsBump(n.GasFeeCap(), o.GasFeeCap()) &&
+			meetsBump(n.GasTipCap(), o.GasTipCap())
+	}
 }
