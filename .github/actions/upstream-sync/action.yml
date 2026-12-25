@@ -1,0 +1,84 @@
+name: upstream-sync
+description: Open a PR that cherry-picks new upstream patch-release commits onto a fork branch, or bump a go.mod pin to the fork's synced upstream tag.
+inputs:
+  mode:
+    description: "`sync` (cherry-pick into the fork branch) or `pin-bump` (bump go.mod)."
+    default: sync
+  token:
+    description: Token that can push branches and open PRs or issues (a GitHub App token).
+    required: true
+  upstream:
+    description: Upstream repository, as owner/repo.
+    required: true
+  series:
+    description: Release series to follow, such as v0.55.
+    required: true
+  prerelease:
+    description: Also treat prerelease tags of the series as releases.
+    default: "false"
+  base:
+    description: Branch to sync (sync mode) or branch that receives the bump PR (pin-bump mode).
+    required: true
+  union-paths:
+    description: Space- or newline-separated path globs whose conflicts are resolved by keeping both sides.
+    default: CHANGELOG.md */CHANGELOG.md
+  module:
+    description: Go module path to bump (pin-bump mode).
+    default: ""
+  fork-repo:
+    description: Fork repository, as owner/repo (pin-bump mode).
+    default: ""
+  fork-branch:
+    description: Fork branch that tracks the upstream series (pin-bump mode).
+    default: ""
+  post-update:
+    description: Shell command run after go.mod is edited (pin-bump mode).
+    default: go mod tidy
+  dry-run:
+    description: Print the plan and the PR body without pushing or opening anything.
+    default: "false"
+outputs:
+  result:
+    description: One of up-to-date, skipped-open-pr, skipped-rejected, opened, opened-draft, issue, dry-run.
+    value: ${{ steps.run.outputs.result }}
+runs:
+  using: composite
+  steps:
+    # The checkout below wipes the workspace, which holds this action when a caller uses it by local path.
+    - name: Stage the script
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        cp "$ACTION_PATH/upstream-sync.sh" "$RUNNER_TEMP/upstream-sync.sh"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        ref: ${{ inputs.base }}
+        fetch-depth: 0
+        token: ${{ inputs.token }}
+        persist-credentials: true
+    - if: inputs.mode == 'pin-bump'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      with:
+        go-version-file: go.mod
+    - id: run
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        GH_TOKEN: ${{ inputs.token }}
+        UPSTREAM: ${{ inputs.upstream }}
+        SERIES: ${{ inputs.series }}
+        PRERELEASE: ${{ inputs.prerelease }}
+        BASE: ${{ inputs.base }}
+        UNION_PATHS: ${{ inputs.union-paths }}
+        MODULE: ${{ inputs.module }}
+        FORK_REPO: ${{ inputs.fork-repo }}
+        FORK_BRANCH: ${{ inputs.fork-branch }}
+        POST_UPDATE: ${{ inputs.post-update }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        case "$MODE" in
+          sync | pin-bump) ;;
+          *) echo "unknown mode: $MODE" >&2; exit 1 ;;
+        esac
+        bash "$RUNNER_TEMP/upstream-sync.sh" "$MODE"
