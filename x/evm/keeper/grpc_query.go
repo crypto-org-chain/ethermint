@@ -36,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -50,8 +51,16 @@ import (
 var _ types.QueryServer = Keeper{}
 
 const (
-	defaultTraceTimeout = 5 * time.Second
+	defaultTraceTimeout       = 5 * time.Second
+	maxTraceTimeout           = 30 * time.Second
+	maxTraceLimit       int32 = 256 << 20 // bytes of StructLogger output
 )
+
+// traceCaps bounds the caller-chosen timeout and StructLogger output of each traced tx.
+type traceCaps struct {
+	timeout time.Duration
+	limit   int32
+}
 
 // Account implements the Query/Account gRPC method
 func (k Keeper) Account(c context.Context, req *types.QueryAccountRequest) (*types.QueryAccountResponse, error) {
@@ -500,6 +509,9 @@ func execTrace[T traceRequest](
 
 	msg, err := msgCb(ctx, cfg, req.GetTraceConfig())
 	if err != nil {
+		if _, ok := status.FromError(err); ok {
+			return nil, err
+		}
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
@@ -534,14 +546,20 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 		k,
 		baseFee,
 		func(ctx sdk.Context, cfg *EVMConfig, traceConfig *types.TraceConfig) (*core.Message, error) {
+			// Predecessors are caller-supplied, so a looping one must not outlive the trace timeout.
+			timeout, err := k.traceCaps.parseTimeout(traceConfig.GetTimeout())
+			if err != nil {
+				return nil, err
+			}
+			replayCtx, cancel := context.WithTimeout(ctx.Context(), timeout)
+			defer cancel()
+
 			// The replay runs on the parent block's state, so store the parent hash first, as geth's tracers do.
 			k.ProcessParentBlockHash(ctx)
 			signer := ethtypes.MakeSigner(cfg.ChainConfig, big.NewInt(ctx.BlockHeight()), uint64(ctx.BlockTime().Unix())) //#nosec G115
-			tracer, err := newTacer(&logger.Config{}, cfg.ChainConfig, cfg.TxConfig, traceConfig)
-			if err != nil {
-				return nil, status.Error(codes.Internal, err.Error())
-			}
-			cfg.Tracer = tracer.Hooks
+			// Predecessors only rebuild state, so run them untraced like geth. The hooks
+			// must stay non-nil: DebugTrace charges the gas fee only when a tracer is set.
+			cfg.Tracer = &tracing.Hooks{}
 			cfg.DebugTrace = true
 			cfg.TraceReplay = traceConfig.GetTraceReplay()
 			for i, tx := range req.Predecessors {
@@ -559,7 +577,10 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 						"index", i, "hash", ethTx.Hash().Hex(), "err", err.Error())
 					continue
 				}
-				rsp, err := k.ApplyMessageWithConfig(ctx, msg, cfg, true)
+				rsp, err := k.ApplyMessageWithConfig(ctx.WithContext(replayCtx), msg, cfg, true)
+				if errors.Is(err, types.ErrExecutionAborted) {
+					return nil, traceAbortError(replayCtx, err)
+				}
 				if err != nil {
 					k.Logger(ctx).Error("trace: predecessor replay failed, trace state may be incomplete",
 						"index", i, "hash", ethTx.Hash().Hex(), "err", err.Error())
@@ -768,7 +789,6 @@ func (k *Keeper) prepareTrace(
 		tracer    *tracers.Tracer
 		overrides *ethparams.ChainConfig
 		err       error
-		timeout   = defaultTraceTimeout
 	)
 
 	if traceConfig == nil {
@@ -784,20 +804,18 @@ func (k *Keeper) prepareTrace(
 		DisableStorage:   traceConfig.DisableStorage,
 		DisableStack:     traceConfig.DisableStack,
 		EnableReturnData: traceConfig.EnableReturnData,
-		Limit:            int(traceConfig.Limit),
+		Limit:            k.traceCaps.outputLimit(traceConfig.Limit),
 		Overrides:        overrides,
+	}
+
+	timeout, err := k.traceCaps.parseTimeout(traceConfig.Timeout)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	tracer, err = newTacer(&logConfig, cfg.ChainConfig, txConfig, traceConfig)
 	if err != nil {
 		return nil, 0, status.Error(codes.Internal, err.Error())
-	}
-
-	// Define a meaningful timeout of a single transaction trace
-	if traceConfig.Timeout != "" {
-		if timeout, err = time.ParseDuration(traceConfig.Timeout); err != nil {
-			return nil, 0, status.Errorf(codes.InvalidArgument, "timeout value: %s", err.Error())
-		}
 	}
 
 	// Handle timeouts and RPC cancellations
@@ -833,10 +851,7 @@ func (k *Keeper) prepareTrace(
 	cfg.DebugTrace = true
 	res, err := k.ApplyMessageWithConfig(ctx.WithContext(deadlineCtx), msg, cfg, commitMessage)
 	if err != nil {
-		if errors.Is(err, types.ErrExecutionAborted) && errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
-			return nil, 0, status.Error(codes.DeadlineExceeded, "execution timeout")
-		}
-		return nil, 0, status.Error(codes.Internal, err.Error())
+		return nil, 0, traceAbortError(deadlineCtx, err)
 	}
 
 	var result interface{}
@@ -846,6 +861,33 @@ func (k *Keeper) prepareTrace(
 	}
 
 	return &result, txConfig.LogIndex + uint(len(res.Logs)), nil
+}
+
+// traceAbortError reports a run aborted by deadlineCtx's timeout as DeadlineExceeded, and any other error as Internal.
+func traceAbortError(deadlineCtx context.Context, err error) error {
+	if errors.Is(err, types.ErrExecutionAborted) && errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
+		return status.Error(codes.DeadlineExceeded, "execution timeout")
+	}
+	return status.Error(codes.Internal, err.Error())
+}
+
+func (c traceCaps) parseTimeout(requested string) (time.Duration, error) {
+	if requested == "" {
+		return defaultTraceTimeout, nil
+	}
+	timeout, err := time.ParseDuration(requested)
+	if err != nil {
+		return 0, status.Errorf(codes.InvalidArgument, "timeout value: %s", err.Error())
+	}
+	return min(timeout, c.timeout), nil
+}
+
+// outputLimit caps 0 too, which the struct logger reads as unlimited.
+func (c traceCaps) outputLimit(requested int32) int {
+	if requested <= 0 || requested > c.limit {
+		return int(c.limit)
+	}
+	return int(requested)
 }
 
 // BaseFee implements the Query/BaseFee gRPC method

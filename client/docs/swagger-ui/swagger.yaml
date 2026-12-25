@@ -2509,10 +2509,11 @@ paths:
           type: string
         - name: trace_config.timeout
           description: >-
-            timeout overrides the default timeout of 5 seconds for
-            JavaScript-based tracing
+            timeout overrides the default trace timeout of 5 seconds; values
+            above 30 seconds
 
-            calls.
+            are capped at 30 seconds. Predecessor replay and the traced tx each
+            get this timeout.
           in: query
           required: false
           type: string
@@ -2541,8 +2542,10 @@ paths:
           type: boolean
         - name: trace_config.limit
           description: >-
-            limit defines the maximum length of output, but zero means
-            unlimited.
+            limit defines the maximum length of output; zero or values above 256
+            MiB use the
+
+            256 MiB cap.
           in: query
           required: false
           type: integer
@@ -2974,10 +2977,11 @@ paths:
           type: string
         - name: trace_config.timeout
           description: >-
-            timeout overrides the default timeout of 5 seconds for
-            JavaScript-based tracing
+            timeout overrides the default trace timeout of 5 seconds; values
+            above 30 seconds
 
-            calls.
+            are capped at 30 seconds. Predecessor replay and the traced tx each
+            get this timeout.
           in: query
           required: false
           type: string
@@ -3006,8 +3010,10 @@ paths:
           type: boolean
         - name: trace_config.limit
           description: >-
-            limit defines the maximum length of output, but zero means
-            unlimited.
+            limit defines the maximum length of output; zero or values above 256
+            MiB use the
+
+            256 MiB cap.
           in: query
           required: false
           type: integer
@@ -3508,10 +3514,11 @@ paths:
           type: string
         - name: trace_config.timeout
           description: >-
-            timeout overrides the default timeout of 5 seconds for
-            JavaScript-based tracing
+            timeout overrides the default trace timeout of 5 seconds; values
+            above 30 seconds
 
-            calls.
+            are capped at 30 seconds. Predecessor replay and the traced tx each
+            get this timeout.
           in: query
           required: false
           type: string
@@ -3540,8 +3547,10 @@ paths:
           type: boolean
         - name: trace_config.limit
           description: >-
-            limit defines the maximum length of output, but zero means
-            unlimited.
+            limit defines the maximum length of output; zero or values above 256
+            MiB use the
+
+            256 MiB cap.
           in: query
           required: false
           type: integer
@@ -4829,10 +4838,11 @@ definitions:
       timeout:
         type: string
         title: >-
-          timeout overrides the default timeout of 5 seconds for
-          JavaScript-based tracing
+          timeout overrides the default trace timeout of 5 seconds; values above
+          30 seconds
 
-          calls
+          are capped at 30 seconds. Predecessor replay and the traced tx each
+          get this timeout
       reexec:
         type: string
         format: uint64
@@ -4849,7 +4859,11 @@ definitions:
       limit:
         type: integer
         format: int32
-        title: limit defines the maximum length of output, but zero means unlimited
+        title: >-
+          limit defines the maximum length of output; zero or values above 256
+          MiB use the
+
+          256 MiB cap
       overrides:
         title: overrides can be used to execute a trace using future fork rules
         type: object
