@@ -160,7 +160,23 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 				k := suite.App.EvmKeeper
 				k.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash()))
 				k.ProcessParentBlockHash(suite.Ctx.WithBlockHeight(height + 1))
-				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height))
+				params := k.GetParams(suite.Ctx)
+				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height), &params)
+				suite.Require().True(moved)
+			},
+			common.BytesToHash(hash),
+		},
+		{
+			"header moved to the EIP-2935 contract of a custom window",
+			height - 1,
+			func(height int64) {
+				k := suite.App.EvmKeeper
+				params := k.GetParams(suite.Ctx)
+				params.HistoryServeWindow = 10
+				suite.Require().NoError(k.SetParams(suite.Ctx, params))
+				k.SetHeaderHash(suite.Ctx.WithBlockHeight(height).WithHeaderHash(header.Hash()))
+				k.ProcessParentBlockHash(suite.Ctx.WithBlockHeight(height + 1))
+				_, moved := k.GetHistoryContractHash(suite.Ctx, uint64(height), &params)
 				suite.Require().True(moved)
 			},
 			common.BytesToHash(hash),
@@ -199,7 +215,8 @@ func (suite *StateTransitionTestSuite) TestGetHashFn() {
 			suite.SetupTest() // reset
 			tc.malleate(int64(tc.height))
 			suite.Ctx = suite.Ctx.WithBlockHeight(header.Height)
-			hash := suite.App.EvmKeeper.GetHashFn(suite.Ctx, evmtypes.DefaultHeaderHashNum)(tc.height)
+			params := suite.App.EvmKeeper.GetParams(suite.Ctx)
+			hash := suite.App.EvmKeeper.GetHashFn(suite.Ctx, &params)(tc.height)
 			suite.Require().Equal(tc.expHash, hash)
 		})
 	}
@@ -995,6 +1012,81 @@ func (suite *StateTransitionTestSuite) TestSetCodeAuthorizationSurvivesFailedExe
 	}
 }
 
+type logAppendHook struct{ log *ethtypes.Log }
+
+func (h logAppendHook) PostTxProcessing(_ sdk.Context, _ *core.Message, receipt *ethtypes.Receipt) error {
+	receipt.Logs = append(receipt.Logs, h.log)
+	return nil
+}
+
+func (suite *StateTransitionTestSuite) TestApplyTransactionLogsAndBloom() {
+	emitter := common.HexToAddress("0x000000000000000000000000000000000000106e")
+	hookLog := &ethtypes.Log{Address: common.HexToAddress("0x000000000000000000000000000000000000400c"), TxHash: common.HexToHash("0x01")}
+	// The bloom is built before the hooks run, so it covers only the logs the EVM emitted.
+	var evmBloom ethtypes.Bloom
+	for _, b := range [][]byte{emitter.Bytes(), common.HexToHash("0xaa").Bytes(), common.HexToHash("0xbb").Bytes(), common.HexToHash("0xcc").Bytes()} {
+		evmBloom.Add(b)
+	}
+	testCases := []struct {
+		name    string
+		hooks   types.EvmHooks
+		expHook bool
+	}{
+		{"without hooks", nil, false},
+		{"with a hook", keeper.NewMultiEvmHooks(&LogRecordHook{}), false},
+		{"with a hook that appends a log", keeper.NewMultiEvmHooks(logAppendHook{hookLog}), true},
+	}
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			k := suite.App.EvmKeeper
+			if tc.hooks != nil {
+				k.SetHooks(tc.hooks)
+			}
+
+			// LOG2(0, 32, 0xaa, 0xbb) LOG1(0, 32, 0xcc) STOP
+			vmdb := suite.StateDB()
+			vmdb.SetCode(emitter, common.FromHex("0x60bb60aa60206000a260cc60206000a100"), 0)
+			suite.Require().NoError(vmdb.Commit())
+
+			signer := ethtypes.LatestSignerForChainID(k.ChainID())
+			tx, err := ethtypes.SignNewTx(suite.senderKey(), signer, &ethtypes.DynamicFeeTx{
+				ChainID:   k.ChainID(),
+				Nonce:     k.GetNonce(suite.Ctx, suite.Address),
+				GasTipCap: big.NewInt(0),
+				GasFeeCap: big.NewInt(0),
+				Gas:       100000,
+				To:        &emitter,
+				Value:     big.NewInt(0),
+			})
+			suite.Require().NoError(err)
+			msg := &types.MsgEthereumTx{}
+			suite.Require().NoError(msg.FromSignedEthereumTx(tx, signer))
+
+			ctx := suite.Ctx.WithEventManager(sdk.NewEventManager())
+			res, err := k.EthereumTx(ctx, msg)
+			suite.Require().NoError(err)
+			suite.Require().False(res.Failed(), res.VmError)
+			// The EVM leaves TxHash unset; the hook's log keeps its own.
+			expLogs := []*ethtypes.Log{{Address: emitter}, {Address: emitter}}
+			if tc.expHook {
+				expLogs = append(expLogs, hookLog)
+			}
+			suite.Require().Len(res.Logs, len(expLogs))
+			for i, log := range res.Logs {
+				suite.Require().Equal(expLogs[i].Address, common.HexToAddress(log.Address))
+				suite.Require().Equal(expLogs[i].TxHash.Hex(), log.TxHash)
+			}
+
+			k.CollectTxBloom(ctx)
+			events := ctx.EventManager().Events()
+			bloomEvent := events[len(events)-1]
+			suite.Require().Equal(types.EventTypeBlockBloom, bloomEvent.Type)
+			suite.Require().Equal(string(evmBloom.Big().Bytes()), bloomEvent.Attributes[0].Value)
+		})
+	}
+}
+
 func (suite *StateTransitionTestSuite) TestSetCodeAuthorizationSurvivesPostHookFailure() {
 	suite.SetupTest()
 	suite.App.EvmKeeper.SetHooks(keeper.NewMultiEvmHooks(FailureHook{}))
@@ -1713,7 +1805,7 @@ func (suite *StateTransitionTestSuite) TestAmsterdamBestEffort() {
 		suite.Require().NoError(err)
 		suite.Require().False(res.Failed(), res.VmError)
 		suite.Require().Len(res.Logs, 1)
-		suite.Require().Equal(ethtypes.EthTransferLog(suite.Address, to, uint256.NewInt(1000)).Topics, types.LogsToEthereum(res.Logs)[0].Topics)
+		suite.Require().Equal(ethtypes.EthTransferLog(suite.Address, to, uint256.NewInt(1000)).Topics, res.Logs[0].Topics)
 	})
 
 	suite.Run("contract deployment pays state gas", func() {

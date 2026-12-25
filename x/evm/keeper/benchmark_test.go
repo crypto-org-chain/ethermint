@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"math/big"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/evmos/ethermint/server/config"
@@ -62,7 +64,7 @@ func (suite *KeeperBenchmarkTestSuite) deployTestMessageCall(b *testing.B) commo
 	return crypto.CreateAddress(suite.Address, nonce)
 }
 
-func setupContract(b *testing.B) (*KeeperBenchmarkTestSuite, common.Address) {
+func setupFundedSuite(b *testing.B) *KeeperBenchmarkTestSuite {
 	suite := KeeperBenchmarkTestSuite{}
 	suite.SetupTest(b)
 
@@ -71,37 +73,39 @@ func setupContract(b *testing.B) (*KeeperBenchmarkTestSuite, common.Address) {
 	require.NoError(b, err)
 	err = suite.App.BankKeeper.SendCoinsFromModuleToAccount(suite.Ctx, types.ModuleName, suite.Address.Bytes(), amt)
 	require.NoError(b, err)
+	return &suite
+}
 
+func setupContract(b *testing.B) (*KeeperBenchmarkTestSuite, common.Address) {
+	suite := setupFundedSuite(b)
 	contractAddr := suite.DeployTestContract(b, suite.Address, sdkmath.NewIntWithDecimal(1000, 18).BigInt(), false)
 	suite.Commit(b)
 
-	return &suite, contractAddr
+	return suite, contractAddr
 }
 
 func setupTestMessageCall(b *testing.B) (*KeeperBenchmarkTestSuite, common.Address) {
-	suite := KeeperBenchmarkTestSuite{}
-	suite.SetupTest(b)
-
-	amt := sdk.Coins{ethermint.NewPhotonCoinInt64(1000000000000000000)}
-	err := suite.App.BankKeeper.MintCoins(suite.Ctx, types.ModuleName, amt)
-	require.NoError(b, err)
-	err = suite.App.BankKeeper.SendCoinsFromModuleToAccount(suite.Ctx, types.ModuleName, suite.Address.Bytes(), amt)
-	require.NoError(b, err)
-
+	suite := setupFundedSuite(b)
 	contractAddr := suite.deployTestMessageCall(b)
 	suite.Commit(b)
 
-	return &suite, contractAddr
+	return suite, contractAddr
 }
 
 type TxBuilder func(suite *KeeperBenchmarkTestSuite, contract common.Address) *types.MsgEthereumTx
 
 func doBenchmark(b *testing.B, txBuilder TxBuilder) {
 	suite, contractAddr := setupContract(b)
+	benchmarkEthereumTx(b, suite, txBuilder(suite, contractAddr))
+}
 
-	msg := txBuilder(suite, contractAddr)
+func benchmarkEthereumTx(b *testing.B, suite *KeeperBenchmarkTestSuite, msg *types.MsgEthereumTx) {
 	msg.From = suite.Address.Bytes()
 	err := msg.Sign(ethtypes.LatestSignerForChainID(suite.App.EvmKeeper.ChainID()), suite.Signer)
+	require.NoError(b, err)
+	// Cache the block config on the parent context, as the first tx of a block does, so each
+	// iteration's cache context doesn't rebuild it.
+	_, err = suite.App.EvmKeeper.EVMBlockConfig(suite.Ctx, suite.App.EvmKeeper.ChainID())
 	require.NoError(b, err)
 
 	b.ResetTimer()
@@ -110,7 +114,7 @@ func doBenchmark(b *testing.B, txBuilder TxBuilder) {
 		ctx, _ := suite.Ctx.CacheContext()
 
 		fees := sdk.Coins{sdk.NewCoin(suite.EvmDenom(), sdkmath.NewIntFromBigInt(msg.GetFee()))}
-		err = evmkeeper.DeductFees(suite.App.BankKeeper, suite.Ctx, suite.App.AccountKeeper.GetAccount(ctx, msg.GetFrom()), fees)
+		err = evmkeeper.DeductFees(suite.App.BankKeeper, ctx, msg.GetFrom(), fees)
 		require.NoError(b, err)
 
 		rsp, err := suite.App.EvmKeeper.EthereumTx(ctx, msg)
@@ -158,26 +162,26 @@ func BenchmarkTokenMint(b *testing.B) {
 func BenchmarkMessageCall(b *testing.B) {
 	suite, contract := setupTestMessageCall(b)
 
-	input, err := types.TestMessageCall.ABI.Pack("benchmarkMessageCall", big.NewInt(10000))
+	// 5000 iterations fit in params.MaxTxGas, the EIP-7825 per-tx cap.
+	input, err := types.TestMessageCall.ABI.Pack("benchmarkMessageCall", big.NewInt(5000))
 	require.NoError(b, err)
 	nonce := suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address)
-	msg := types.NewTx(suite.App.EvmKeeper.ChainID(), nonce, &contract, big.NewInt(0), 25000000, big.NewInt(1), nil, nil, input, nil)
+	msg := types.NewTx(suite.App.EvmKeeper.ChainID(), nonce, &contract, big.NewInt(0), params.MaxTxGas, big.NewInt(1), nil, nil, input, nil)
+	benchmarkEthereumTx(b, suite, msg)
+}
 
-	msg.From = suite.Address.Bytes()
-	err = msg.Sign(ethtypes.LatestSignerForChainID(suite.App.EvmKeeper.ChainID()), suite.Signer)
-	require.NoError(b, err)
+func BenchmarkBlockHash(b *testing.B) {
+	suite := setupFundedSuite(b)
+	suite.Commit(b)
+	parent := uint64(suite.Ctx.BlockHeight()) - 1
+	var slot common.Hash
+	binary.BigEndian.PutUint64(slot[24:], parent%types.DefaultHistoryServeWindow)
+	suite.App.EvmKeeper.SetState(suite.Ctx, params.HistoryStorageAddress, slot, common.HexToHash("0x01").Bytes())
+	require.True(b, suite.App.EvmKeeper.GetAccount(suite.Ctx, params.HistoryStorageAddress).IsContract())
 
-	b.ResetTimer()
-	b.StartTimer()
-	for i := 0; i < b.N; i++ {
-		ctx, _ := suite.Ctx.CacheContext()
-
-		fees := sdk.Coins{sdk.NewCoin(suite.EvmDenom(), sdkmath.NewIntFromBigInt(msg.GetFee()))}
-		err = evmkeeper.DeductFees(suite.App.BankKeeper, suite.Ctx, suite.App.AccountKeeper.GetAccount(ctx, msg.GetFrom()), fees)
-		require.NoError(b, err)
-
-		rsp, err := suite.App.EvmKeeper.EthereumTx(ctx, msg)
-		require.NoError(b, err)
-		require.False(b, rsp.Failed())
-	}
+	// Init code that runs BLOCKHASH(NUMBER-1) 1000 times; each lookup misses the legacy store and reads the EIP-2935 contract.
+	initCode := common.FromHex("6103e85b600143034050600190038060035700")
+	nonce := suite.App.EvmKeeper.GetNonce(suite.Ctx, suite.Address)
+	msg := types.NewTxContract(suite.App.EvmKeeper.ChainID(), nonce, big.NewInt(0), 200000, big.NewInt(1), nil, nil, initCode, nil)
+	benchmarkEthereumTx(b, suite, msg)
 }

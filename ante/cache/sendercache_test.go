@@ -49,14 +49,31 @@ func TestSenderCache_MissOnUnknownHash(t *testing.T) {
 }
 
 func TestSenderCache_MissOnSignerMismatch(t *testing.T) {
-	sendercache := cache.NewSenderCache(64)
-	tx := newTx(1)
-	addr := common.BigToAddress(big.NewInt(2))
+	testCases := []struct {
+		name   string
+		signer ethtypes.Signer
+	}{
+		{"other chain ID", otherSigner},
+		{"same chain ID, older fork", ethtypes.NewCancunSigner(big.NewInt(1))},
+		{"same chain ID, legacy signer", ethtypes.NewEIP155Signer(big.NewInt(1))},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sendercache := cache.NewSenderCache(64)
+			tx := newTx(1)
+			addr := common.BigToAddress(big.NewInt(2))
 
-	sendercache.Set(tx, signer, addr)
+			sendercache.Set(tx, signer, addr)
 
-	_, ok := sendercache.Get(tx, otherSigner)
-	require.False(t, ok, "entry cached with a different signer must not be reused")
+			_, ok := sendercache.Get(tx, tc.signer)
+			require.False(t, ok, "entry cached with a different signer must not be reused")
+
+			sendercache.Set(tx, tc.signer, addr)
+			got, ok := sendercache.Get(tx, tc.signer)
+			require.True(t, ok, "Set replaces the entry with the new signer")
+			require.Equal(t, addr, got)
+		})
+	}
 }
 
 func TestSenderCache_Stats(t *testing.T) {
@@ -133,4 +150,18 @@ func TestSenderCache_NilCacheIsNoOp(t *testing.T) {
 	hits, misses := sendercache.Stats()
 	require.Equal(t, uint64(0), hits)
 	require.Equal(t, uint64(0), misses)
+}
+
+func BenchmarkSenderCacheGetHit(b *testing.B) {
+	sendercache := cache.NewSenderCache(64)
+	tx := newTx(1)
+	sendercache.Set(tx, signer, common.BigToAddress(big.NewInt(2)))
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := sendercache.Get(tx, signer); !ok {
+			b.Fatal("miss")
+		}
+	}
 }

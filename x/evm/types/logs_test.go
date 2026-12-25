@@ -180,16 +180,21 @@ func TestNewLogsFromEth(t *testing.T) {
 		require.Empty(t, result)
 	})
 
-	t.Run("preserves length", func(t *testing.T) {
+	t.Run("converts each log with its own hashes", func(t *testing.T) {
 		addr := tests.GenerateAddress()
 		topic := common.BytesToHash([]byte("topic"))
 		ethLogs := []*ethtypes.Log{
 			{Address: addr, Topics: []common.Hash{topic}, Data: []byte("a"), BlockNumber: 1, TxHash: common.BytesToHash([]byte("tx1")), BlockHash: common.BytesToHash([]byte("bh"))},
-			{Address: addr, Topics: []common.Hash{topic}, Data: []byte("b"), BlockNumber: 1, TxHash: common.BytesToHash([]byte("tx1")), BlockHash: common.BytesToHash([]byte("bh"))},
-			{Address: addr, Topics: []common.Hash{topic}, Data: []byte("c"), BlockNumber: 1, TxHash: common.BytesToHash([]byte("tx1")), BlockHash: common.BytesToHash([]byte("bh"))},
+			{Address: addr, Topics: []common.Hash{topic}, Data: []byte("b"), BlockNumber: 1, TxHash: common.BytesToHash([]byte("tx1")), BlockHash: common.BytesToHash([]byte("bh2"))},
+			{Address: addr, Topics: []common.Hash{topic}, Data: []byte("c"), BlockNumber: 1, TxHash: common.BytesToHash([]byte("tx2")), BlockHash: common.BytesToHash([]byte("bh2"))},
 		}
 		result := NewLogsFromEth(ethLogs)
-		require.Len(t, result, 3)
+		require.Len(t, result, len(ethLogs))
+		for i, ethLog := range ethLogs {
+			require.Equal(t, NewLogFromEth(ethLog), result[i])
+			require.Equal(t, ethLog.TxHash.String(), result[i].TxHash)
+			require.Equal(t, ethLog.BlockHash.String(), result[i].BlockHash)
+		}
 	})
 }
 

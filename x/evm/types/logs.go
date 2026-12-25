@@ -108,8 +108,16 @@ func NewLogsFromEth(ethlogs []*ethtypes.Log) []*Log {
 		return nil
 	}
 	logs := make([]*Log, len(ethlogs))
+	// Reformat a hash only when it changes: EVM logs of one tx share it, hook-appended logs may not.
+	var txHash, blockHash string
 	for i, ethlog := range ethlogs {
-		logs[i] = NewLogFromEth(ethlog)
+		if i == 0 || ethlog.TxHash != ethlogs[i-1].TxHash {
+			txHash = ethlog.TxHash.String()
+		}
+		if i == 0 || ethlog.BlockHash != ethlogs[i-1].BlockHash {
+			blockHash = ethlog.BlockHash.String()
+		}
+		logs[i] = newLogFromEth(ethlog, txHash, blockHash)
 	}
 	return logs
 }
@@ -128,6 +136,10 @@ func LogsToEthereum(logs []*Log) []*ethtypes.Log {
 
 // NewLogFromEth creates a new Log instance from a Ethereum type Log.
 func NewLogFromEth(log *ethtypes.Log) *Log {
+	return newLogFromEth(log, log.TxHash.String(), log.BlockHash.String())
+}
+
+func newLogFromEth(log *ethtypes.Log, txHash, blockHash string) *Log {
 	topics := make([]string, len(log.Topics))
 	for i, topic := range log.Topics {
 		topics[i] = topic.String()
@@ -138,10 +150,10 @@ func NewLogFromEth(log *ethtypes.Log) *Log {
 		Topics:      topics,
 		Data:        log.Data,
 		BlockNumber: log.BlockNumber,
-		TxHash:      log.TxHash.String(),
+		TxHash:      txHash,
 		TxIndex:     uint64(log.TxIndex),
 		Index:       uint64(log.Index),
-		BlockHash:   log.BlockHash.String(),
+		BlockHash:   blockHash,
 		Removed:     log.Removed,
 	}
 }

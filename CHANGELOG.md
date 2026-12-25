@@ -39,6 +39,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### State Machine Breaking
 
+* (evm) [#1194](https://github.com/crypto-org-chain/ethermint/pull/1194) perf(evm)!: cut redundant log conversions, state reads and sender hashing on the eth tx path, see `docs/upgrade/eth-tx-path-perf.md`.
 * (evm) [#1187](https://github.com/crypto-org-chain/ethermint/pull/1187) fix(evm)!: store the parent block hash in the EIP-2935 contract when the next block starts.
 * (evm) [#1184](https://github.com/crypto-org-chain/ethermint/pull/1184) fix(evm)!: write the block hash to the EIP-2935 history contract after the block's txs.
 * (ante) [#1168](https://github.com/crypto-org-chain/ethermint/pull/1168) fix(ante): reject eth txs whose tx body sets Unordered or TimeoutTimestamp.

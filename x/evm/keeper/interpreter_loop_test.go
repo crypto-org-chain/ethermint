@@ -50,7 +50,7 @@ func (suite *KeeperTestSuite) runInterpreterLoop(msg *core.Message, tracer *trac
 		ret:     common.Bytes2Hex(res.Ret),
 		gasUsed: res.GasUsed,
 		vmErr:   res.VmError,
-		logs:    fmt.Sprintf("%v", res.Logs),
+		logs:    fmt.Sprintf("%v", types.NewLogsFromEth(res.Logs)),
 	}
 	for _, addr := range watch {
 		out.state += watchedState(ctx, suite, addr)

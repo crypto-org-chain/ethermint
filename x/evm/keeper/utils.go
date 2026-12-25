@@ -30,7 +30,6 @@ import (
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
-	authante "github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
@@ -122,14 +121,12 @@ func (k *Keeper) DeductTxCostsFromUserBalance(
 	fees sdk.Coins,
 	from common.Address,
 ) error {
-	// fetch sender account
-	signerAcc, err := authante.GetSignerAcc(ctx, k.accountKeeper, from.Bytes())
-	if err != nil {
-		return errorsmod.Wrapf(err, "account not found for sender %s", from)
+	// The eth ante zeroes the KV gas config, so HasAccount and GetAccount cost the same here.
+	if !k.accountKeeper.HasAccount(ctx, from.Bytes()) {
+		return errorsmod.Wrapf(errortypes.ErrUnknownAddress, "account not found for sender %s", from)
 	}
 
-	// deduct the full gas cost from the user balance
-	if err := DeductFees(k.bankKeeper, ctx, signerAcc, fees); err != nil {
+	if err := DeductFees(k.bankKeeper, ctx, from.Bytes(), fees); err != nil {
 		return errorsmod.Wrapf(err, "failed to deduct full gas cost %s from the user %s balance", fees, from)
 	}
 
@@ -232,13 +229,13 @@ func CheckSenderBalance(
 	return nil
 }
 
-// DeductFees deducts fees from the given account.
-func DeductFees(bankKeeper types.BankKeeper, ctx sdk.Context, acc sdk.AccountI, fees sdk.Coins) error {
+// DeductFees deducts fees from the given address.
+func DeductFees(bankKeeper types.BankKeeper, ctx sdk.Context, addr sdk.AccAddress, fees sdk.Coins) error {
 	if !fees.IsValid() {
 		return errorsmod.Wrapf(errortypes.ErrInsufficientFee, "invalid fee amount: %s", fees)
 	}
 	if ctx.BlockHeight() > 0 {
-		if err := bankKeeper.SendCoinsFromAccountToModuleVirtual(ctx, acc.GetAddress(), authtypes.FeeCollectorName, fees); err != nil {
+		if err := bankKeeper.SendCoinsFromAccountToModuleVirtual(ctx, addr, authtypes.FeeCollectorName, fees); err != nil {
 			return errorsmod.Wrap(errortypes.ErrInsufficientFunds, err.Error())
 		}
 	}

@@ -39,6 +39,7 @@ type AccountKeeper interface {
 	IterateAccounts(ctx context.Context, cb func(account sdk.AccountI) bool)
 	GetSequence(context.Context, sdk.AccAddress) (uint64, error)
 	RemoveAccount(ctx context.Context, account sdk.AccountI)
+	HasAccount(ctx context.Context, addr sdk.AccAddress) bool
 }
 
 // BankKeeper defines the expected interface needed to retrieve account balances.

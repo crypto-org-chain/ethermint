@@ -56,7 +56,7 @@ func (k *Keeper) NewEVM(
 	blockCtx := vm.BlockContext{
 		CanTransfer:      core.CanTransfer,
 		Transfer:         statedb.Transfer,
-		GetHash:          k.GetHashFn(ctx, cfg.Params.HeaderHashNum),
+		GetHash:          k.GetHashFn(ctx, &cfg.Params),
 		Coinbase:         cfg.CoinBase,
 		GasLimit:         ethermint.BlockGasLimit(ctx),
 		BlockNumber:      cfg.BlockNumber,
@@ -96,7 +96,9 @@ func (k *Keeper) NewEVM(
 //  1. The requested height matches current block height from the context.
 //  2. The requested height is below current block height, follow EIP-2935.
 //  3. The requested height is above current block height, return empty
-func (k Keeper) GetHashFn(ctx sdk.Context, headerHashNum uint64) vm.GetHashFunc {
+//
+// p must not change while the returned function is in use.
+func (k Keeper) GetHashFn(ctx sdk.Context, p *types.Params) vm.GetHashFunc {
 	return func(num64 uint64) common.Hash {
 		h, err := ethermint.SafeInt64(num64)
 		if err != nil {
@@ -114,15 +116,15 @@ func (k Keeper) GetHashFn(ctx sdk.Context, headerHashNum uint64) vm.GetHashFunc 
 		}
 		// Align check with https://github.com/ethereum/go-ethereum/blob/release/1.11/core/vm/instructions.go#L433
 		var lower uint64
-		if upper <= headerHashNum {
+		if upper <= p.HeaderHashNum {
 			lower = 0
 		} else {
-			lower = upper - headerHashNum
+			lower = upper - p.HeaderHashNum
 		}
 
 		if upper > num64 {
 			// The requested height is historical, query EIP-2935 contract storage
-			headerHash := k.GetHeaderHash(ctx, num64)
+			headerHash := k.GetHeaderHash(ctx, num64, p)
 			if headerHash.Cmp(common.Hash{}) != 0 {
 				return headerHash
 			} else if num64 >= lower {
@@ -205,20 +207,6 @@ func (k *Keeper) ApplyTransaction(ctx sdk.Context, msgEth *types.MsgEthereumTx) 
 		return nil, errorsmod.Wrap(err, "failed to apply ethereum core message")
 	}
 
-	logs := types.LogsToEthereum(res.Logs)
-
-	// Compute block bloom filter
-	if len(logs) > 0 {
-		bloom := ethtypes.Bloom{}
-		for _, log := range logs {
-			bloom.Add(log.Address.Bytes())
-			for _, topic := range log.Topics {
-				bloom.Add(topic[:])
-			}
-		}
-		k.SetTxBloom(tmpCtx, bloom.Big())
-	}
-
 	var contractAddr common.Address
 	if msg.To == nil {
 		contractAddr = crypto.CreateAddress(msg.From, msg.Nonce)
@@ -227,12 +215,17 @@ func (k *Keeper) ApplyTransaction(ctx sdk.Context, msgEth *types.MsgEthereumTx) 
 	receipt := &ethtypes.Receipt{
 		Type:            ethTx.Type(),
 		PostState:       nil, // TODO: intermediate state root
-		Logs:            logs,
+		Logs:            res.Logs,
 		TxHash:          cfg.TxConfig.TxHash,
 		ContractAddress: contractAddr,
 		GasUsed:         res.GasUsed,
 		BlockHash:       cfg.TxConfig.BlockHash,
 		BlockNumber:     cfg.BlockNumber,
+	}
+
+	if len(receipt.Logs) > 0 {
+		bloom := ethtypes.CreateBloom(receipt)
+		k.SetTxBloom(tmpCtx, bloom.Big())
 	}
 
 	if !res.Failed() {
@@ -250,7 +243,7 @@ func (k *Keeper) ApplyTransaction(ctx sdk.Context, msgEth *types.MsgEthereumTx) 
 			commit()
 			tmpCtxCommitted = true
 			// Since the post-processing can alter the log, we need to update the result
-			res.Logs = types.NewLogsFromEth(receipt.Logs)
+			res.Logs = receipt.Logs
 		}
 	}
 
@@ -654,7 +647,7 @@ func (k *Keeper) ApplyMessageWithConfig(
 		GasUsed:          gasUsed,
 		VmError:          vmError,
 		Ret:              ret,
-		Logs:             types.NewLogsFromEth(stateDB.Logs()),
+		Logs:             stateDB.Logs(),
 		Hash:             cfg.TxConfig.TxHash.Hex(),
 		BlockHash:        ctx.HeaderHash(),
 		ExecutionGasUsed: temporaryGasUsed,

@@ -92,6 +92,13 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 		return txBuilder.GetTx()
 	}
 
+	// Covers the gas but not the gas plus the value, so only VerifyEthAccount's balance check rejects it.
+	valueOverBalanceTx := func() sdk.Tx {
+		signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &to, big.NewInt(10000000000), 100000, big.NewInt(150), nil, nil, nil, nil)
+		signedTx.From = addr.Bytes()
+		return suite.CreateTestTx(signedTx, privKey, 1, false)
+	}
+
 	testCases := []struct {
 		name      string
 		txFn      func() sdk.Tx
@@ -260,6 +267,8 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				return txBuilder.GetTx()
 			}, true, false, false,
 		},
+		{"fail - CheckTx (value exceeds balance)", valueOverBalanceTx, true, false, false},
+		{"fail - DeliverTx (value exceeds balance)", valueOverBalanceTx, false, false, false},
 		{
 			"fail - CheckTx (memo too long)",
 			func() sdk.Tx {

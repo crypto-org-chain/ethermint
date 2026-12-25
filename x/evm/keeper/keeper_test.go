@@ -352,6 +352,19 @@ func (suite *KeeperTestSuite) TestHeaderHashLookup() {
 			expHeaderHash:   hash,
 		},
 		{
+			name: "moved into the default slot when the window is unset",
+			malleate: func() {
+				params := suite.App.EvmKeeper.GetParams(suite.Ctx)
+				params.HistoryServeWindow = 0
+				suite.Require().NoError(suite.App.EvmKeeper.SetParams(suite.Ctx, params))
+				suite.App.EvmKeeper.SetHeaderHash(suite.Ctx)
+				suite.App.EvmKeeper.ProcessParentBlockHash(block(height + 1))
+				suite.Require().Equal(hash, suite.App.EvmKeeper.GetState(suite.Ctx, ethparams.HistoryStorageAddress, slotOf(types.DefaultHistoryServeWindow)))
+			},
+			expContractHash: hash,
+			expHeaderHash:   hash,
+		},
+		{
 			name: "kept in the legacy store without a history contract",
 			malleate: func() {
 				removeContract()
@@ -383,10 +396,11 @@ func (suite *KeeperTestSuite) TestHeaderHashLookup() {
 			suite.Ctx = suite.Ctx.WithBlockHeight(int64(height)).WithHeaderHash(hash.Bytes())
 			tc.malleate()
 
-			got, found := suite.App.EvmKeeper.GetHistoryContractHash(suite.Ctx, height)
+			params := suite.App.EvmKeeper.GetParams(suite.Ctx)
+			got, found := suite.App.EvmKeeper.GetHistoryContractHash(suite.Ctx, height, &params)
 			suite.Require().Equal(tc.expContractHash, got)
 			suite.Require().Equal(tc.expContractHash != common.Hash{}, found)
-			suite.Require().Equal(tc.expHeaderHash, suite.App.EvmKeeper.GetHeaderHash(suite.Ctx, height))
+			suite.Require().Equal(tc.expHeaderHash, suite.App.EvmKeeper.GetHeaderHash(suite.Ctx, height, &params))
 		})
 	}
 }

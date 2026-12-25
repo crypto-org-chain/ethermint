@@ -923,6 +923,7 @@ func (k Keeper) SimulateV1(c context.Context, req *types.SimulateV1Request) (*ty
 		state:          stateDB,
 		base:           baseHeader,
 		chainConfig:    blockCfg.ChainConfig,
+		evmParams:      &blockCfg.Params,
 		budget:         rpctypes.NewGasBudget(gasCap),
 		traceTransfers: payload.Opts.TraceTransfers,
 		validate:       payload.Opts.Validation,
