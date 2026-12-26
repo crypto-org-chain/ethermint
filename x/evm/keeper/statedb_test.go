@@ -7,12 +7,10 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/cosmos/cosmos-sdk/client"
-	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
-	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/suite"
@@ -798,22 +796,10 @@ func (suite *StateDBTestSuite) TestSnapshot() {
 }
 
 func (suite *StateDBTestSuite) createTestTx(msg *types.MsgEthereumTx, priv cryptotypes.PrivKey) authsigning.Tx {
-	option, err := codectypes.NewAnyWithValue(&types.ExtensionOptionsEthereumTx{})
+	suite.Require().NoError(msg.Sign(suite.ethSigner, tests.NewSigner(priv)))
+	tx, err := msg.BuildTx(suite.clientCtx.TxConfig.NewTxBuilder(), types.DefaultEVMDenom)
 	suite.Require().NoError(err)
-
-	txBuilder := suite.clientCtx.TxConfig.NewTxBuilder()
-	builder, ok := txBuilder.(authtx.ExtensionOptionsTxBuilder)
-	suite.Require().True(ok)
-
-	builder.SetExtensionOptions(option)
-
-	err = msg.Sign(suite.ethSigner, tests.NewSigner(priv))
-	suite.Require().NoError(err)
-
-	err = txBuilder.SetMsgs(msg)
-	suite.Require().NoError(err)
-
-	return txBuilder.GetTx()
+	return tx
 }
 
 func (suite *StateDBTestSuite) TestAddLog() {
