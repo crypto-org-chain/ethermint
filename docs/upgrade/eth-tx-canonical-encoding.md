@@ -25,7 +25,7 @@ applies.
 ## Who is affected
 
 - **JSON-RPC users** (`eth_sendRawTransaction`): no change, the node builds the
-  tx with `BuildTx`.
+  tx with `CanonicalTxBytes`.
 - **Code that builds the cosmos tx itself** (custom clients, benchmark and test
   tools): the bytes must match `CanonicalTxBytes` exactly. Build with `BuildTx`
   and the SDK tx encoder, or compare your encoder's output against
