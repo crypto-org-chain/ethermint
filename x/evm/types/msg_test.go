@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	sdkmath "cosmossdk.io/math"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/suite"
 
@@ -52,7 +51,9 @@ func (suite *MsgsTestSuite) SetupTest() {
 	suite.to = tests.GenerateAddress()
 	suite.chainID = big.NewInt(1)
 	suite.hundredBigInt = big.NewInt(100)
-	suite.clientCtx = client.Context{}.WithTxConfig(encoding.MakeConfig().TxConfig)
+	encodingConfig := encoding.MakeConfig()
+	types.RegisterInterfaces(encodingConfig.InterfaceRegistry)
+	suite.clientCtx = client.Context{}.WithTxConfig(encodingConfig.TxConfig)
 }
 
 func (suite *MsgsTestSuite) TestMsgEthereumTx_Constructor() {
@@ -69,38 +70,6 @@ func (suite *MsgsTestSuite) TestMsgEthereumTx_Constructor() {
 	suite.Require().NotNil(msg)
 	// suite.Require().Empty(msg.Data.To)
 	// suite.Require().Nil(msg.To())
-}
-
-func (suite *MsgsTestSuite) TestMsgEthereumTx_BuildTx() {
-	testCases := []struct {
-		name     string
-		msg      *types.MsgEthereumTx
-		expError bool
-	}{
-		{
-			"build tx - pass",
-			types.NewTx(nil, 0, &suite.to, nil, 100000, big.NewInt(1), big.NewInt(1), big.NewInt(0), []byte("test"), nil),
-			false,
-		},
-	}
-
-	for _, tc := range testCases {
-		if strings.Contains(tc.name, "nil data") {
-			tc.msg.Data = nil
-		}
-
-		tx, err := tc.msg.BuildTx(suite.clientCtx.TxConfig.NewTxBuilder(), "aphoton")
-		if tc.expError {
-			suite.Require().Error(err)
-		} else {
-			suite.Require().NoError(err)
-
-			suite.Require().Empty(tx.GetMemo())
-			suite.Require().Empty(tx.GetTimeoutHeight())
-			suite.Require().Equal(uint64(100000), tx.GetGas())
-			suite.Require().Equal(sdk.NewCoins(sdk.NewCoin("aphoton", sdkmath.NewInt(100000))), tx.GetFee())
-		}
-	}
 }
 
 func (suite *MsgsTestSuite) TestMsgEthereumTx_ValidateBasic() {

@@ -30,6 +30,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keyring"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
@@ -382,36 +383,66 @@ func (msg *MsgEthereumTx) Hash() common.Hash {
 	return tx.Hash()
 }
 
-// BuildTx builds the canonical cosmos tx from ethereum msg
+// BuildTx builds the canonical cosmos tx from ethereum msg. b must be a new builder.
 func (msg *MsgEthereumTx) BuildTx(b client.TxBuilder, evmDenom string) (authsigning.Tx, error) {
 	builder, ok := b.(authtx.ExtensionOptionsTxBuilder)
 	if !ok {
 		return nil, errors.New("unsupported builder")
 	}
+	if err := sdk.ValidateDenom(evmDenom); err != nil {
+		return nil, err
+	}
+	tx, err := canonicalTx([]*MsgEthereumTx{msg}, evmDenom)
+	if err != nil {
+		return nil, err
+	}
 
+	builder.SetExtensionOptions(tx.Body.ExtensionOptions...)
+	if err := builder.SetMsgs(tx.GetMsgs()...); err != nil {
+		return nil, err
+	}
+	builder.SetFeeAmount(tx.AuthInfo.Fee.Amount)
+	builder.SetGasLimit(tx.AuthInfo.Fee.GasLimit)
+	return builder.GetTx(), nil
+}
+
+// CanonicalTxBytes returns the one cosmos tx encoding allowed to carry msgs, the bytes BuildTx encodes to.
+// evmDenom must be a valid denom.
+func CanonicalTxBytes(msgs []*MsgEthereumTx, evmDenom string) ([]byte, error) {
+	tx, err := canonicalTx(msgs, evmDenom)
+	if err != nil {
+		return nil, err
+	}
+	return tx.Marshal()
+}
+
+// Leaves out the deprecated MsgEthereumTx fields, so a msg that sets them is not canonical.
+func canonicalTx(msgs []*MsgEthereumTx, evmDenom string) (*txtypes.Tx, error) {
 	option, err := codectypes.NewAnyWithValue(&ExtensionOptionsEthereumTx{})
 	if err != nil {
 		return nil, err
 	}
 
-	fees := make(sdk.Coins, 0)
-	fee := msg.GetFee()
-	feeAmt := sdkmath.NewIntFromBigInt(fee)
-	if feeAmt.Sign() > 0 {
-		fees = append(fees, sdk.NewCoin(evmDenom, feeAmt))
+	anys := make([]*codectypes.Any, len(msgs))
+	amount := sdkmath.ZeroInt()
+	gasLimit := uint64(0)
+	for i, msg := range msgs {
+		if anys[i], err = codectypes.NewAnyWithValue(&MsgEthereumTx{From: msg.From, Raw: msg.Raw}); err != nil {
+			return nil, err
+		}
+		amount = amount.Add(sdkmath.NewIntFromBigInt(msg.GetFee()))
+		gasLimit += msg.GetGas()
 	}
 
-	builder.SetExtensionOptions(option)
-
-	if err := builder.SetMsgs(&MsgEthereumTx{
-		From: msg.From,
-		Raw:  msg.Raw,
-	}); err != nil {
-		return nil, err
+	// A zero total fee is an empty amount, not a zero coin.
+	fee := sdk.Coins{}
+	if amount.IsPositive() {
+		fee = append(fee, sdk.Coin{Denom: evmDenom, Amount: amount})
 	}
-	builder.SetFeeAmount(fees)
-	builder.SetGasLimit(msg.GetGas())
-	return builder.GetTx(), nil
+	return &txtypes.Tx{
+		Body:     &txtypes.TxBody{Messages: anys, ExtensionOptions: []*codectypes.Any{option}},
+		AuthInfo: &txtypes.AuthInfo{Fee: &txtypes.Fee{Amount: fee, GasLimit: gasLimit}},
+	}, nil
 }
 
 // ValidateBasic does a sanity check of the provided data

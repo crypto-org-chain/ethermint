@@ -26,7 +26,7 @@ func (suite *AnteTestSuite) TestSignatures() {
 	msgEthereumTx.From = addr.Bytes()
 
 	// CreateTestTx will sign the msgEthereumTx but not sign the cosmos tx since we have signCosmosTx as false
-	tx := suite.CreateTestTx(msgEthereumTx, privKey, 1, false)
+	tx := suite.CreateTestTx(msgEthereumTx, privKey)
 	sigs, err := tx.GetSignaturesV2()
 	suite.Require().NoError(err)
 

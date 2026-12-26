@@ -39,6 +39,7 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### State Machine Breaking
 
+* (ante) fix(ante)!: require eth txs to use the canonical cosmos tx encoding, see `docs/upgrade/eth-tx-canonical-encoding.md`.
 * (evm) [#1187](https://github.com/crypto-org-chain/ethermint/pull/1187) fix(evm)!: store the parent block hash in the EIP-2935 contract when the next block starts.
 * (evm) [#1184](https://github.com/crypto-org-chain/ethermint/pull/1184) fix(evm)!: write the block hash to the EIP-2935 history contract after the block's txs.
 * (ante) [#1168](https://github.com/crypto-org-chain/ethermint/pull/1168) fix(ante): reject eth txs whose tx body sets Unordered or TimeoutTimestamp.

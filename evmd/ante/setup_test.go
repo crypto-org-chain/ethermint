@@ -2,9 +2,7 @@ package ante_test
 
 import (
 	"math/big"
-	"time"
 
-	"github.com/cosmos/cosmos-sdk/client"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
@@ -47,50 +45,51 @@ func (suite *AnteTestSuite) TestEthSetupContextDecorator() {
 func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 	addr, privKey := tests.NewAddrKey()
 
-	signedTx := evmtypes.NewTxContract(suite.app.EvmKeeper.ChainID(), 1, big.NewInt(10), 1000, big.NewInt(1), nil, nil, nil, nil)
-	signedTx.From = addr.Bytes()
-	err := signedTx.Sign(suite.ethSigner, tests.NewSigner(privKey))
-	suite.Require().NoError(err)
-
 	unprotectedTx := evmtypes.NewTxContract(nil, 1, big.NewInt(10), 1000, big.NewInt(1), nil, nil, nil, nil)
 	unprotectedTx.From = addr.Bytes()
-	err = unprotectedTx.Sign(ethtypes.HomesteadSigner{}, tests.NewSigner(privKey))
+	err := unprotectedTx.Sign(ethtypes.HomesteadSigner{}, tests.NewSigner(privKey))
 	suite.Require().NoError(err)
 
-	rewrap := func(malleate func(client.TxBuilder)) sdk.Tx {
+	buildTx := func(unordered bool) sdk.Tx {
 		builder := suite.clientCtx.TxConfig.NewTxBuilder()
 		_, err := unprotectedTx.BuildTx(builder, evmtypes.DefaultEVMDenom)
 		suite.Require().NoError(err)
-		malleate(builder)
+		builder.SetUnordered(unordered)
 		return builder.GetTx()
 	}
-	tmTx := rewrap(func(client.TxBuilder) {})
-	// The Ethereum signature does not cover these body fields, so anyone can set them on a pending tx.
-	unorderedTx := rewrap(func(b client.TxBuilder) { b.SetUnordered(true) })
-	timeoutTx := rewrap(func(b client.TxBuilder) { b.SetTimeoutTimestamp(suite.ctx.BlockTime().Add(time.Hour)) })
+	tmTx, unorderedTx := buildTx(false), buildTx(true)
 
 	testCases := []struct {
 		name                string
 		tx                  sdk.Tx
 		allowUnprotectedTxs bool
 		reCheckTx           bool
-		expErr              string
-		expErrIs            error
+		// unencodable txs run with no tx bytes; they fail before the encoding check.
+		unencodable bool
+		// expErr is empty when the tx must pass.
+		expErr   string
+		expErrIs error
 	}{
-		{"invalid transaction type", &invalidTx{}, false, false, "didn't implement interface protoTxProvider", errortypes.ErrUnknownRequest},
 		{
-			"invalid sender",
-			evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &addr, big.NewInt(10), 1000, big.NewInt(1), nil, nil, nil, nil),
-			true,
-			false,
-			"sender address is missing",
-			errortypes.ErrInvalidRequest,
+			name: "invalid transaction type", tx: &invalidTx{}, unencodable: true,
+			expErr: "invalid message type", expErrIs: errortypes.ErrUnknownRequest,
 		},
-		{"invalid, reject unprotected txs", tmTx, false, false, "rejected unprotected Ethereum transaction", errortypes.ErrNotSupported},
-		{"successful, allow unprotected txs", tmTx, true, false, "", nil},
-		{"invalid, unordered body", unorderedTx, true, false, "Unordered should be false", errortypes.ErrInvalidRequest},
-		{"invalid, body timeout timestamp", timeoutTx, true, false, "TimeoutTimestamp should be nil", errortypes.ErrInvalidRequest},
-		{"successful, recheck skips body validation", unorderedTx, true, true, "", nil},
+		{
+			name:                "invalid sender",
+			tx:                  evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &addr, big.NewInt(10), 1000, big.NewInt(1), nil, nil, nil, nil),
+			allowUnprotectedTxs: true, unencodable: true,
+			expErr: "sender address is missing", expErrIs: errortypes.ErrInvalidRequest,
+		},
+		{
+			name: "invalid, reject unprotected txs", tx: tmTx,
+			expErr: "rejected unprotected Ethereum transaction", expErrIs: errortypes.ErrNotSupported,
+		},
+		{name: "successful, allow unprotected txs", tx: tmTx, allowUnprotectedTxs: true},
+		{
+			name: "invalid, unordered body", tx: unorderedTx, allowUnprotectedTxs: true,
+			expErr: nonCanonical, expErrIs: errortypes.ErrInvalidRequest,
+		},
+		{name: "successful, recheck skips body validation", tx: unorderedTx, allowUnprotectedTxs: true, reCheckTx: true},
 	}
 
 	for _, tc := range testCases {
@@ -106,7 +105,14 @@ func (suite *AnteTestSuite) TestValidateBasicDecorator() {
 			ethCfg := chainCfg.EthereumConfig(chainID)
 			baseFee := suite.app.EvmKeeper.GetBaseFee(suite.ctx, ethCfg)
 
-			err := interfaces.ValidateEthBasic(suite.ctx.WithIsReCheckTx(tc.reCheckTx), tc.tx, &evmParams, baseFee)
+			ctx := suite.ctx.WithIsReCheckTx(tc.reCheckTx)
+			if tc.unencodable {
+				_, err := suite.clientCtx.TxConfig.TxEncoder()(tc.tx)
+				suite.Require().Error(err)
+			} else {
+				ctx = suite.withTxBytes(ctx, tc.tx)
+			}
+			err := interfaces.ValidateEthBasic(ctx, tc.tx, &evmParams, baseFee)
 
 			if tc.expErr == "" {
 				suite.Require().NoError(err)

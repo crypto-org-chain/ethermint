@@ -29,7 +29,6 @@ import (
 
 	txsigning "github.com/cosmos/cosmos-sdk/x/tx/signing"
 	"github.com/cosmos/cosmos-sdk/client"
-	"github.com/cosmos/cosmos-sdk/client/tx"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
@@ -39,7 +38,6 @@ import (
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	sdkante "github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
-	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
 	"github.com/evmos/ethermint/crypto/ethsecp256k1"
@@ -206,87 +204,22 @@ func (s *AnteTestSuite) BuildTestEthTx(
 	return msgEthereumTx
 }
 
-// CreateTestTx is a helper function to create a tx given multiple inputs.
-func (suite *AnteTestSuite) CreateTestTx(
-	msg *evmtypes.MsgEthereumTx, priv cryptotypes.PrivKey, accNum uint64, signCosmosTx bool,
-	unsetExtensionOptions ...bool,
-) authsigning.Tx {
-	return suite.CreateTestTxBuilder(msg, priv, accNum, signCosmosTx).GetTx()
+// withTxBytes gives ctx the encoded tx, as baseapp does before the ante handler.
+func (suite *AnteTestSuite) withTxBytes(ctx sdk.Context, tx sdk.Tx) sdk.Context {
+	txBytes, err := suite.clientCtx.TxConfig.TxEncoder()(tx)
+	suite.Require().NoError(err)
+	return ctx.WithTxBytes(txBytes)
 }
 
-// CreateTestTxBuilder is a helper function to create a tx builder given multiple inputs.
-func (suite *AnteTestSuite) CreateTestTxBuilder(
-	msg *evmtypes.MsgEthereumTx, priv cryptotypes.PrivKey, accNum uint64, signCosmosTx bool,
-	unsetExtensionOptions ...bool,
-) client.TxBuilder {
-	var option *codectypes.Any
-	var err error
-	if len(unsetExtensionOptions) == 0 {
-		option, err = codectypes.NewAnyWithValue(&evmtypes.ExtensionOptionsEthereumTx{})
-		suite.Require().NoError(err)
-	}
+func (suite *AnteTestSuite) CreateTestTx(msg *evmtypes.MsgEthereumTx, priv cryptotypes.PrivKey) authsigning.Tx {
+	return suite.CreateTestTxBuilder(msg, priv).GetTx()
+}
 
+func (suite *AnteTestSuite) CreateTestTxBuilder(msg *evmtypes.MsgEthereumTx, priv cryptotypes.PrivKey) client.TxBuilder {
+	suite.Require().NoError(msg.Sign(suite.ethSigner, tests.NewSigner(priv)))
 	txBuilder := suite.clientCtx.TxConfig.NewTxBuilder()
-	builder, ok := txBuilder.(authtx.ExtensionOptionsTxBuilder)
-	suite.Require().True(ok)
-
-	if len(unsetExtensionOptions) == 0 {
-		builder.SetExtensionOptions(option)
-	}
-
-	err = msg.Sign(suite.ethSigner, tests.NewSigner(priv))
+	_, err := msg.BuildTx(txBuilder, evmtypes.DefaultEVMDenom)
 	suite.Require().NoError(err)
-
-	err = builder.SetMsgs(msg)
-	suite.Require().NoError(err)
-
-	txData := msg.AsTransaction()
-	suite.Require().NotNil(txData)
-
-	fees := sdk.NewCoins(sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.NewIntFromBigInt(msg.GetFee())))
-	builder.SetFeeAmount(fees)
-	builder.SetGasLimit(msg.GetGas())
-
-	if signCosmosTx {
-		// First round: we gather all the signer infos. We use the "set empty
-		// signature" hack to do that.
-		defaultSignMode, err := authsigning.APISignModeToInternal(suite.clientCtx.TxConfig.SignModeHandler().DefaultMode())
-		suite.Require().NoError(err)
-
-		sigV2 := signing.SignatureV2{
-			PubKey: priv.PubKey(),
-			Data: &signing.SingleSignatureData{
-				SignMode:  defaultSignMode,
-				Signature: nil,
-			},
-			Sequence: txData.Nonce(),
-		}
-
-		sigsV2 := []signing.SignatureV2{sigV2}
-
-		err = txBuilder.SetSignatures(sigsV2...)
-		suite.Require().NoError(err)
-
-		// Second round: all signer infos are set, so each signer can sign.
-
-		signerData := authsigning.SignerData{
-			ChainID:       suite.ctx.ChainID(),
-			AccountNumber: accNum,
-			Sequence:      txData.Nonce(),
-		}
-		sigV2, err = tx.SignWithPrivKey(
-			suite.ctx,
-			defaultSignMode, signerData,
-			txBuilder, priv, suite.clientCtx.TxConfig, txData.Nonce(),
-		)
-		suite.Require().NoError(err)
-
-		sigsV2 = []signing.SignatureV2{sigV2}
-
-		err = txBuilder.SetSignatures(sigsV2...)
-		suite.Require().NoError(err)
-	}
-
 	return txBuilder
 }
 
