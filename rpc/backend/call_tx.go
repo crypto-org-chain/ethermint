@@ -186,16 +186,9 @@ func (b *Backend) submitTransaction(tx *ethtypes.Transaction) (common.Hash, erro
 		return common.Hash{}, fmt.Errorf("failed to query evm params: %w", err)
 	}
 
-	cosmosTx, err := ethereumTx.BuildTx(b.clientCtx.TxConfig.NewTxBuilder(), res.Params.EvmDenom)
+	txBytes, err := evmtypes.CanonicalTxBytes([]*evmtypes.MsgEthereumTx{&ethereumTx}, res.Params.EvmDenom)
 	if err != nil {
-		b.logger.Error("failed to build cosmos tx", "error", err.Error())
-		return common.Hash{}, fmt.Errorf("failed to build cosmos tx: %w", err)
-	}
-
-	// Encode transaction by default Tx encoder
-	txBytes, err := b.clientCtx.TxConfig.TxEncoder()(cosmosTx)
-	if err != nil {
-		b.logger.Error("failed to encode eth tx using default encoder", "error", err.Error())
+		b.logger.Error("failed to encode eth tx", "error", err.Error())
 		return common.Hash{}, fmt.Errorf("failed to encode cosmos tx: %w", err)
 	}
 

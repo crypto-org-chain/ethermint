@@ -16,11 +16,11 @@
 package interfaces
 
 import (
+	"bytes"
 	"errors"
 	"math/big"
 
 	errorsmod "cosmossdk.io/errors"
-	sdkmath "cosmossdk.io/math"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
@@ -39,7 +39,7 @@ func SetupEthContext(ctx sdk.Context) (newCtx sdk.Context, err error) {
 	return newCtx, nil
 }
 
-// ValidateEthBasic handles basic validation of tx
+// ValidateEthBasic handles basic validation of tx. ctx must carry its encoded bytes, as baseapp sets them.
 func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, baseFee *big.Int) error {
 	// no need to validate basic on recheck tx, call next antehandler
 	if ctx.IsReCheckTx() {
@@ -59,64 +59,17 @@ func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, ba
 		}
 	}
 
-	// The Ethereum signature covers only MsgEthereumTx.Raw, so anyone can set the wrapper fields checked below; each must be empty, fixed, or match Raw.
-	wrapperTx, ok := tx.(protoTxProvider)
-	if !ok {
-		return errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid tx type %T, didn't implement interface protoTxProvider", tx)
-	}
-
-	protoTx := wrapperTx.GetProtoTx()
-	body := protoTx.Body
-	if body.Memo != "" || body.TimeoutHeight != uint64(0) || len(body.NonCriticalExtensionOptions) > 0 {
-		return errorsmod.Wrap(errortypes.ErrInvalidRequest,
-			"for eth tx body Memo TimeoutHeight NonCriticalExtensionOptions should be empty")
-	}
-
-	if body.Unordered {
-		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx body Unordered should be false")
-	}
-
-	if body.TimeoutTimestamp != nil {
-		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx body TimeoutTimestamp should be nil")
-	}
-
-	if len(body.ExtensionOptions) != 1 {
-		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx length of ExtensionOptions should be 1")
-	}
-
-	authInfo := protoTx.AuthInfo
-	if len(authInfo.SignerInfos) > 0 {
-		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx AuthInfo SignerInfos should be empty")
-	}
-
-	if authInfo.Fee.Payer != "" || authInfo.Fee.Granter != "" {
-		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx AuthInfo Fee payer and granter should be empty")
-	}
-
-	if authInfo.Tip != nil {
-		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx AuthInfo Tip should be nil")
-	}
-
-	sigs := protoTx.Signatures
-	if len(sigs) > 0 {
-		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "for eth tx Signatures should be empty")
-	}
-
-	txFee := sdk.Coins{}
-	txGasLimit := uint64(0)
-
 	enableCreate := evmParams.GetEnableCreate()
 	enableCall := evmParams.GetEnableCall()
-	evmDenom := evmParams.GetEvmDenom()
 	allowUnprotectedTxs := evmParams.GetAllowUnprotectedTxs()
 
-	for _, msg := range protoTx.GetMsgs() {
+	ethMsgs := make([]*evmtypes.MsgEthereumTx, 0, len(msgs))
+	for _, msg := range msgs {
 		msgEthTx, ok := msg.(*evmtypes.MsgEthereumTx)
 		if !ok {
 			return errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid message type %T, expected %T", msg, (*evmtypes.MsgEthereumTx)(nil))
 		}
-
-		txGasLimit += msgEthTx.GetGas()
+		ethMsgs = append(ethMsgs, msgEthTx)
 
 		tx := msgEthTx.AsTransaction()
 		// return error if contract creation or call are disabled through governance
@@ -145,16 +98,15 @@ func ValidateEthBasic(ctx sdk.Context, tx sdk.Tx, evmParams *evmtypes.Params, ba
 				return errorsmod.Wrapf(errortypes.ErrInvalidRequest, "EIP-7702 authorization list cannot be empty (sender %v)", msgEthTx.From)
 			}
 		}
-
-		txFee = txFee.Add(sdk.Coin{Denom: evmDenom, Amount: sdkmath.NewIntFromBigInt(msgEthTx.GetFee())})
 	}
 
-	if !authInfo.Fee.Amount.Equal(txFee) {
-		return errorsmod.Wrapf(errortypes.ErrInvalidRequest, "invalid AuthInfo Fee Amount (%s != %s)", authInfo.Fee.Amount, txFee)
+	// The tx bytes must be the encoding derived from the eth msgs. Empty tx bytes never match.
+	canonical, err := evmtypes.CanonicalTxBytes(ethMsgs, evmParams.GetEvmDenom())
+	if err != nil {
+		return errorsmod.Wrap(errortypes.ErrInvalidRequest, err.Error())
 	}
-
-	if authInfo.Fee.GasLimit != txGasLimit {
-		return errorsmod.Wrapf(errortypes.ErrInvalidRequest, "invalid AuthInfo Fee GasLimit (%d != %d)", authInfo.Fee.GasLimit, txGasLimit)
+	if !bytes.Equal(ctx.TxBytes(), canonical) {
+		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "eth tx is not canonically encoded, encode the tx built by MsgEthereumTx.BuildTx")
 	}
 
 	return nil

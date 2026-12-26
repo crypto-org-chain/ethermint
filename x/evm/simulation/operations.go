@@ -11,11 +11,9 @@ import (
 
 	"github.com/cosmos/cosmos-sdk/baseapp"
 	"github.com/cosmos/cosmos-sdk/codec"
-	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	simtypes "github.com/cosmos/cosmos-sdk/types/simulation"
 	sdktx "github.com/cosmos/cosmos-sdk/types/tx"
-	"github.com/cosmos/cosmos-sdk/x/auth/tx"
 	"github.com/cosmos/cosmos-sdk/x/simulation"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -280,28 +278,8 @@ func GetSignedTx(
 	msg *types.MsgEthereumTx,
 	prv cryptotypes.PrivKey,
 ) (signedTx signing.Tx, err error) {
-	builder, ok := txBuilder.(tx.ExtensionOptionsTxBuilder)
-	if !ok {
-		return nil, fmt.Errorf("can not initiate ExtensionOptionsTxBuilder")
-	}
-	option, err := codectypes.NewAnyWithValue(&types.ExtensionOptionsEthereumTx{})
-	if err != nil {
-		return nil, err
-	}
-	builder.SetExtensionOptions(option)
-
 	if err := msg.Sign(ethtypes.LatestSignerForChainID(ctx.keeper.ChainID()), tests.NewSigner(prv)); err != nil {
 		return nil, err
 	}
-
-	if err = builder.SetMsgs(msg); err != nil {
-		return nil, err
-	}
-
-	fees := sdk.NewCoins(sdk.NewCoin(ctx.keeper.GetParams(ctx.context).EvmDenom, sdkmath.NewIntFromBigInt(msg.GetFee())))
-	builder.SetFeeAmount(fees)
-	builder.SetGasLimit(msg.GetGas())
-
-	signedTx = builder.GetTx()
-	return signedTx, nil
+	return msg.BuildTx(txBuilder, ctx.keeper.GetParams(ctx.context).EvmDenom)
 }

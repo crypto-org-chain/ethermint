@@ -196,7 +196,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, params)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), big.NewInt(0), nil, nil, nil)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			true,
 			"",
@@ -209,7 +209,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, params)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), big.NewInt(10), nil, nil, nil)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			true,
 			"",
@@ -222,7 +222,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, params)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), big.NewInt(10), nil, nil, nil)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			true,
 			"",
@@ -235,7 +235,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, params)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), big.NewInt(0), nil, nil, nil)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			false,
 			"provided fee < minimum global fee",
@@ -248,7 +248,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, params)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), nil, big.NewInt(0), big.NewInt(0), &emptyAccessList)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			true,
 			"",
@@ -261,7 +261,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, params)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), nil, big.NewInt(100), big.NewInt(50), &emptyAccessList)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			true,
 			"",
@@ -274,7 +274,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, params)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), nil, big.NewInt(100), big.NewInt(100), &emptyAccessList)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			true,
 			"",
@@ -287,7 +287,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, params)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), nil, big.NewInt(0), big.NewInt(0), &emptyAccessList)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			false,
 			"provided fee < minimum global fee",
@@ -304,7 +304,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, feemarketParams)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), nil, big.NewInt(1000), big.NewInt(0), &emptyAccessList)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			false,
 			"provided fee < minimum global fee",
@@ -321,7 +321,7 @@ func (s *AnteTestSuite) TestEthMinGasPriceDecorator() {
 				s.app.FeeMarketKeeper.SetParams(s.ctx, feemarketParams)
 
 				msg := s.BuildTestEthTx(from, to, nil, make([]byte, 0), nil, big.NewInt(1000), big.NewInt(101), &emptyAccessList)
-				return s.CreateTestTx(msg, privKey, 1, false)
+				return s.CreateTestTx(msg, privKey)
 			},
 			true,
 			"",

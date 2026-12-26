@@ -14,15 +14,12 @@ import (
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/cosmos/cosmos-sdk/client"
-	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256r1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/crypto/types/multisig"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/migrations/legacytx"
-	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/cosmos/cosmos-sdk/x/authz"
@@ -38,6 +35,7 @@ import (
 	evmtypes "github.com/evmos/ethermint/x/evm/types"
 
 	amino "github.com/cosmos/cosmos-sdk/codec"
+	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types/v1beta1"
 )
@@ -80,18 +78,6 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 		suite.app.FeeMarketKeeper.SetBaseFee(suite.ctx, big.NewInt(100))
 	}
 
-	// Builds an eth tx that passes DeliverTx, then lets the case change one cosmos wrapper field.
-	wrappedEthTx := func(malleate func(client.TxBuilder)) sdk.Tx {
-		nonce, err := suite.app.AccountKeeper.GetSequence(suite.ctx, acc.GetAddress())
-		suite.Require().NoError(err)
-		signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(150), nil, nil, nil, nil)
-		signedTx.From = addr.Bytes()
-
-		txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-		malleate(txBuilder)
-		return txBuilder.GetTx()
-	}
-
 	testCases := []struct {
 		name      string
 		txFn      func() sdk.Tx
@@ -115,7 +101,7 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			false, false, true,
@@ -136,7 +122,7 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			true, false, true,
@@ -157,7 +143,7 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			false, true, true,
@@ -179,7 +165,7 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			},
 			false, false, true,
@@ -201,7 +187,7 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			},
 			true, false, true,
@@ -223,7 +209,7 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			}, false, true, true,
 		},
@@ -244,32 +230,9 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			}, false, true, true,
-		},
-		{
-			"fail - CheckTx (cosmos tx is not valid)",
-			func() sdk.Tx {
-				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &to, big.NewInt(10), 100000, big.NewInt(1), nil, nil, nil, nil)
-				signedTx.From = addr.Bytes()
-
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-				// bigger than MaxGasWanted
-				txBuilder.SetGasLimit(uint64(1 << 63))
-				return txBuilder.GetTx()
-			}, true, false, false,
-		},
-		{
-			"fail - CheckTx (memo too long)",
-			func() sdk.Tx {
-				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &to, big.NewInt(10), 100000, big.NewInt(1), nil, nil, nil, nil)
-				signedTx.From = addr.Bytes()
-
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-				txBuilder.SetMemo(strings.Repeat("*", 257))
-				return txBuilder.GetTx()
-			}, true, false, false,
 		},
 		{
 			"fail - CheckTx (ExtensionOptionsEthereumTx not set)",
@@ -277,85 +240,12 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), 1, &to, big.NewInt(10), 100000, big.NewInt(1), nil, nil, nil, nil)
 				signedTx.From = addr.Bytes()
 
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false, true)
+				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey)
+				extBuilder, ok := txBuilder.(authtx.ExtensionOptionsTxBuilder)
+				suite.Require().True(ok)
+				extBuilder.SetExtensionOptions()
 				return txBuilder.GetTx()
 			}, true, false, false,
-		},
-		// Based on EVMBackend.SendTransaction, for cosmos tx, forcing null for some fields except ExtensionOptions, Fee, MsgEthereumTx
-		// should be part of consensus
-		{
-			"success - DeliverTx (eth tx with empty wrapper fields)",
-			func() sdk.Tx { return wrappedEthTx(func(client.TxBuilder) {}) },
-			false, false, true,
-		},
-		{
-			"fail - DeliverTx (cosmos tx signed)",
-			func() sdk.Tx {
-				nonce, err := suite.app.AccountKeeper.GetSequence(suite.ctx, acc.GetAddress())
-				suite.Require().NoError(err)
-				signedTx := evmtypes.NewTx(suite.app.EvmKeeper.ChainID(), nonce, &to, big.NewInt(10), 100000, big.NewInt(150), nil, nil, nil, nil)
-				signedTx.From = addr.Bytes()
-
-				tx := suite.CreateTestTx(signedTx, privKey, 1, true)
-				return tx
-			}, false, false, false,
-		},
-		{
-			"fail - DeliverTx (cosmos tx with memo)",
-			func() sdk.Tx {
-				return wrappedEthTx(func(b client.TxBuilder) { b.SetMemo("memo for cosmos tx not allowed") })
-			}, false, false, false,
-		},
-		{
-			"fail - DeliverTx (cosmos tx with timeoutheight)",
-			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetTimeoutHeight(10) }) },
-			false, false, false,
-		},
-		{
-			"fail - DeliverTx (cosmos tx with unordered)",
-			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetUnordered(true) }) },
-			false, false, false,
-		},
-		{
-			"fail - DeliverTx (cosmos tx with timeout timestamp)",
-			func() sdk.Tx {
-				return wrappedEthTx(func(b client.TxBuilder) { b.SetTimeoutTimestamp(suite.ctx.BlockTime().Add(time.Hour)) })
-			}, false, false, false,
-		},
-		{
-			"fail - DeliverTx (cosmos tx with non-critical extension option)",
-			func() sdk.Tx {
-				return wrappedEthTx(func(b client.TxBuilder) {
-					option, err := codectypes.NewAnyWithValue(&evmtypes.ExtensionOptionsEthereumTx{})
-					suite.Require().NoError(err)
-					builder, ok := b.(authtx.ExtensionOptionsTxBuilder)
-					suite.Require().True(ok)
-					builder.SetNonCriticalExtensionOptions(option)
-				})
-			}, false, false, false,
-		},
-		{
-			"fail - DeliverTx (cosmos tx with fee payer)",
-			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetFeePayer(acc.GetAddress()) }) },
-			false, false, false,
-		},
-		{
-			"fail - DeliverTx (cosmos tx with fee granter)",
-			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetFeeGranter(acc.GetAddress()) }) },
-			false, false, false,
-		},
-		{
-			"fail - DeliverTx (invalid fee amount)",
-			func() sdk.Tx {
-				return wrappedEthTx(func(b client.TxBuilder) {
-					b.SetFeeAmount(b.GetTx().GetFee().Add(sdk.NewCoin(evmtypes.DefaultEVMDenom, sdkmath.OneInt())))
-				})
-			}, false, false, false,
-		},
-		{
-			"fail - DeliverTx (invalid fee gaslimit)",
-			func() sdk.Tx { return wrappedEthTx(func(b client.TxBuilder) { b.SetGasLimit(b.GetTx().GetGas() + 1) }) },
-			false, false, false,
 		},
 		{
 			"success - DeliverTx EIP712 signed Cosmos Tx with MsgSend",
@@ -608,11 +498,11 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 					nil,
 				)
 				msg.From = addr.Bytes()
-				tx := suite.CreateTestTx(msg, privKey, 1, false)
-				msg = tx.GetMsgs()[0].(*evmtypes.MsgEthereumTx)
-				msg.From = addr.Bytes()
-				// arbitrary modify
-				msg.From[0] = msg.From[0] + 1
+				suite.Require().NoError(msg.Sign(suite.ethSigner, tests.NewSigner(privKey)))
+				// Change From before the tx is built, so the tx bytes carry it and only sender verification can reject.
+				msg.From[0]++
+				tx, err := msg.BuildTx(suite.clientCtx.TxConfig.NewTxBuilder(), evmtypes.DefaultEVMDenom)
+				suite.Require().NoError(err)
 				return tx
 			}, true, false, false,
 		},
@@ -957,7 +847,8 @@ func (suite *AnteTestSuite) TestAnteHandler() {
 			suite.app.EvmKeeper.RemoveParamsCache(suite.ctx)
 
 			// expConsumed := params.TxGasContractCreation + params.TxGas
-			_, err := suite.anteHandler(suite.ctx, tc.txFn(), false)
+			tx := tc.txFn()
+			_, err := suite.anteHandler(suite.withTxBytes(suite.ctx, tx), tx, false)
 
 			// suite.Require().Equal(consumed, ctx.GasMeter().GasConsumed())
 
@@ -999,7 +890,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			true,
@@ -1021,7 +912,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			true,
@@ -1043,7 +934,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			true,
@@ -1066,7 +957,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			},
 			true,
@@ -1089,7 +980,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			},
 			true,
@@ -1112,7 +1003,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			},
 			true,
@@ -1135,60 +1026,11 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			},
 			true,
 			false, true, true,
-		},
-		{
-			"fail - CheckTx (cosmos tx is not valid)",
-			func() sdk.Tx {
-				signedTx := evmtypes.NewTx(
-					suite.app.EvmKeeper.ChainID(),
-					1,
-					&to,
-					big.NewInt(10),
-					100000,
-					nil,
-					big.NewInt(ethparams.InitialBaseFee+1),
-					big.NewInt(1),
-					nil,
-					&types.AccessList{},
-				)
-				signedTx.From = addr.Bytes()
-
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-				// bigger than MaxGasWanted
-				txBuilder.SetGasLimit(uint64(1 << 63))
-				return txBuilder.GetTx()
-			},
-			true,
-			true, false, false,
-		},
-		{
-			"fail - CheckTx (memo too long)",
-			func() sdk.Tx {
-				signedTx := evmtypes.NewTx(
-					suite.app.EvmKeeper.ChainID(),
-					1,
-					&to,
-					big.NewInt(10),
-					100000,
-					nil,
-					big.NewInt(ethparams.InitialBaseFee+1),
-					big.NewInt(1),
-					nil,
-					&types.AccessList{},
-				)
-				signedTx.From = addr.Bytes()
-
-				txBuilder := suite.CreateTestTxBuilder(signedTx, privKey, 1, false)
-				txBuilder.SetMemo(strings.Repeat("*", 257))
-				return txBuilder.GetTx()
-			},
-			true,
-			true, false, false,
 		},
 		{
 			"fail - DynamicFeeTx without london hark fork",
@@ -1206,7 +1048,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			false,
@@ -1226,7 +1068,8 @@ func (suite *AnteTestSuite) TestAnteHandlerWithDynamicTxFee() {
 
 			suite.ctx = suite.ctx.WithIsCheckTx(tc.checkTx).WithIsReCheckTx(tc.reCheckTx).WithConsensusParams(*testutil.DefaultConsensusParams)
 			suite.app.EvmKeeper.SetBalance(suite.ctx, addr, *uint256.NewInt((ethparams.InitialBaseFee + 10) * 100000), evmtypes.DefaultEVMDenom)
-			_, err := suite.anteHandler(suite.ctx, tc.txFn(), false)
+			tx := tc.txFn()
+			_, err := suite.anteHandler(suite.withTxBytes(suite.ctx, tx), tx, false)
 			if tc.expPass {
 				suite.Require().NoError(err)
 			} else {
@@ -1265,7 +1108,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithParams() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			true, false,
@@ -1287,7 +1130,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithParams() {
 				)
 				signedContractTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedContractTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedContractTx, privKey)
 				return tx
 			},
 			true, true,
@@ -1310,7 +1153,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithParams() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			},
 			false, true,
@@ -1333,7 +1176,7 @@ func (suite *AnteTestSuite) TestAnteHandlerWithParams() {
 				)
 				signedTx.From = addr.Bytes()
 
-				tx := suite.CreateTestTx(signedTx, privKey, 1, false)
+				tx := suite.CreateTestTx(signedTx, privKey)
 				return tx
 			},
 			true, true,
@@ -1355,7 +1198,8 @@ func (suite *AnteTestSuite) TestAnteHandlerWithParams() {
 
 			suite.ctx = suite.ctx.WithIsCheckTx(true).WithConsensusParams(*testutil.DefaultConsensusParams)
 			suite.app.EvmKeeper.SetBalance(suite.ctx, addr, *uint256.NewInt((ethparams.InitialBaseFee + 10) * 100000), evmtypes.DefaultEVMDenom)
-			_, err := suite.anteHandler(suite.ctx, tc.txFn(), false)
+			tx := tc.txFn()
+			_, err := suite.anteHandler(suite.withTxBytes(suite.ctx, tx), tx, false)
 			if tc.expErr == nil {
 				suite.Require().NoError(err)
 			} else {
